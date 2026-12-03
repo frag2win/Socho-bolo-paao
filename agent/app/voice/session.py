@@ -42,7 +42,10 @@ def create_agent_server(settings: Settings, services: ServiceContainer) -> Agent
         set_correlation_ids(request_id=session_id, session_id=session_id)
 
         session = AgentSession(
-            stt=inference.STT(model=settings.voice.stt_model, language="en"),
+            stt=inference.STT(
+                model=settings.voice.stt_model,
+                language=settings.voice.stt_language,
+            ),
             llm=inference.LLM(model=settings.voice.llm_model),
             tts=inference.TTS(model=settings.voice.tts_model, voice=settings.voice.tts_voice),
             vad=inference.VAD(),
@@ -53,6 +56,7 @@ def create_agent_server(settings: Settings, services: ServiceContainer) -> Agent
             calendar_settings=settings.calendar,
             session_id=session_id,
         )
+        scheduler.attach_mcp_toolset(settings.mcp)
         await session.start(room=ctx.room, agent=scheduler)
         started = datetime.now(settings.calendar.tz)
         timer = asyncio.create_task(

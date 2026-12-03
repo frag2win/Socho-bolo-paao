@@ -40,12 +40,13 @@ class LiveKitSettings(BaseModel):
 
 
 class VoiceProviderSettings(BaseModel):
-    """LiveKit Inference STT / LLM / TTS model settings."""
+    """LiveKit Inference STT / LLM / TTS model settings (₹0 stack defaults)."""
 
-    stt_model: str = "assemblyai/universal-streaming"
-    llm_model: str = "openai/gpt-4.1-mini"
-    tts_model: str = "cartesia/sonic-3"
-    tts_voice: str = "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
+    stt_model: str = "deepgram/nova-3"
+    stt_language: str = "multi"
+    llm_model: str = "groq/llama-3.3-70b-versatile"
+    tts_model: str = "deepgram/aura-2"
+    tts_voice: str = "aura-2-asteria-en"
 
 
 class GoogleCalendarSettings(BaseModel):
@@ -131,10 +132,11 @@ class Settings(BaseModel):
                 max_call_seconds=int(os.getenv("MAX_CALL_SECONDS", "300")),
             ),
             voice=VoiceProviderSettings(
-                stt_model=os.getenv("STT_MODEL", "assemblyai/universal-streaming"),
-                llm_model=os.getenv("LLM_MODEL", "openai/gpt-4.1-mini"),
-                tts_model=os.getenv("TTS_MODEL", "cartesia/sonic-3"),
-                tts_voice=os.getenv("TTS_VOICE", "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"),
+                stt_model=os.getenv("STT_MODEL", "deepgram/nova-3"),
+                stt_language=os.getenv("STT_LANGUAGE", "multi"),
+                llm_model=os.getenv("LLM_MODEL", "groq/llama-3.3-70b-versatile"),
+                tts_model=os.getenv("TTS_MODEL", "deepgram/aura-2"),
+                tts_voice=os.getenv("TTS_VOICE", "aura-2-asteria-en"),
             ),
             calendar=GoogleCalendarSettings(
                 timezone=os.getenv("TIMEZONE", "America/New_York"),

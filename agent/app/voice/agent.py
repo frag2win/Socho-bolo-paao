@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import datetime
+from typing import Any
 
 from livekit.agents import Agent, AgentSession, RunContext, function_tool, llm
 from livekit.agents.beta.tools import EndCallTool
 
 from app.contracts.common import ToolResult
 from app.contracts.context import RequestContext
-from app.core.config import GoogleCalendarSettings
+from app.contracts.handoff import HandoffPriority
+from app.core.config import GoogleCalendarSettings, McpSettings
 from app.core.logging import get_logger
 from app.voice.orchestrator import VoiceOrchestrator
 
@@ -20,6 +23,10 @@ logger = get_logger("scheduler")
 INSTRUCTIONS = """You are Ava, a friendly voice receptionist who books appointments on one calendar.
 Today is {today}. The current time is {now}. All times are in the {tz} time zone.
 Business hours are Monday to Friday, {open_h} to {close_h}. Appointments default to 30 minutes.
+
+Language & corrections:
+- You support both English and Hindi (and natural Hinglish). Match the caller's language; if they switch between English and Hindi, call set_language and continue smoothly in that language.
+- If the caller corrects or changes any detail mid-turn (such as date, time, name, or purpose), update it and confirm the updated details once before booking.
 
 How to handle a booking:
 1. Find out what the appointment is for, the preferred day and time, and the caller's name.
@@ -34,6 +41,10 @@ How to handle a booking:
    Only call book_appointment after the caller says yes. Don't ask for confirmation again after that.
 6. After booking, confirm it's done and ask if there's anything else.
    When the caller says they're done, call end_call to say goodbye and hang up.
+
+Other requests:
+- For questions about services, policies, providers, or business details, call search_knowledge and answer strictly from what it returns.
+- If the caller asks for a human or needs help you cannot handle, call request_handoff.
 
 If the caller changes any detail, update it and confirm again. Never make up availability or say something is booked unless book_appointment succeeded.
 Don't mention the time zone unless the caller asks.
@@ -107,12 +118,19 @@ class Scheduler(Agent):
         self._orchestrator = orchestrator
         self._session_id = session_id or str(uuid.uuid4())
         self.booked_event_ids: list[str] = []
+        self.mcp_enabled: bool = False
+
+    def attach_mcp_toolset(self, mcp_settings: McpSettings) -> None:
+        """Enable MCP tool routing at the composition boundary when configured."""
+        self.mcp_enabled = bool(mcp_settings.enabled)
 
     def _new_context(self) -> RequestContext:
+        state = self._orchestrator.get_state(self._session_id)
         return RequestContext(
             request_id=str(uuid.uuid4()),
             session_id=self._session_id,
             verification_status="unverified",
+            locale=state.locale,
         )
 
     @function_tool
@@ -181,4 +199,103 @@ class Scheduler(Agent):
         return _spoken_message(
             result,
             "Booking failed due to a calendar error. Apologize and suggest trying again.",
+        )
+
+    @function_tool
+    async def set_language(self, context: RunContext, language: str) -> str:
+        """Switch the active conversation language between English ('en') and Hindi ('hi').
+
+        Args:
+            language: Target language code or name ('en', 'hi', 'english', or 'hindi').
+        """
+        locale = self._orchestrator.set_language(self._session_id, language)
+        if locale == "hi":
+            return "Language switched to Hindi."
+        return "Language switched to English."
+
+    @function_tool
+    async def search_knowledge(
+        self,
+        context: RunContext,
+        query: str,
+        category: str | None = None,
+    ) -> str:
+        """Search the knowledge base for business hours, services, providers, or policies.
+
+        Args:
+            query: The caller's question or topic.
+            category: Optional knowledge category filter.
+        """
+        req_ctx = self._new_context()
+        result = await asyncio.to_thread(
+            self._orchestrator.search_knowledge,
+            req_ctx,
+            query=query,
+            category=category,
+        )
+        return _spoken_message(
+            result,
+            "I don't have that information right now.",
+        )
+
+    @function_tool
+    async def request_handoff(
+        self,
+        context: RunContext,
+        reason: str,
+        summary: str,
+        priority: HandoffPriority = "normal",
+        callback_contact: str | None = None,
+    ) -> str:
+        """Escalate the conversation to a human staff member for follow-up.
+
+        Args:
+            reason: Short reason for escalation.
+            summary: Summary of what the caller needs.
+            priority: Urgency level: 'low', 'normal', 'high', or 'urgent'.
+            callback_contact: Optional phone number or email for callback.
+        """
+        req_ctx = self._new_context()
+        result = await asyncio.to_thread(
+            self._orchestrator.request_handoff,
+            req_ctx,
+            reason=reason,
+            summary=summary,
+            priority=priority,
+            callback_contact=callback_contact,
+        )
+        return _spoken_message(
+            result,
+            "I've noted your request for a human team member to follow up.",
+        )
+
+    @function_tool
+    async def call_mcp_tool(
+        self,
+        context: RunContext,
+        tool_name: str,
+        arguments_json: str = "{}",
+    ) -> str:
+        """Invoke a read-only MCP tool exposed by the configured MCP server.
+
+        Args:
+            tool_name: Name of the MCP tool (e.g. 'get_business_hours').
+            arguments_json: JSON object string of arguments for the tool.
+        """
+        if not self.mcp_enabled:
+            return "External tool integration is currently disabled."
+        try:
+            parsed: dict[str, Any] = json.loads(arguments_json) if arguments_json else {}
+        except json.JSONDecodeError:
+            return "Invalid arguments format for tool call."
+        req_ctx = self._new_context()
+        result = await asyncio.to_thread(
+            self._orchestrator.call_mcp_tool,
+            req_ctx,
+            tool_name=tool_name,
+            arguments=parsed,
+        )
+        return _spoken_message(
+            result,
+            "That information is currently unavailable.",
         )

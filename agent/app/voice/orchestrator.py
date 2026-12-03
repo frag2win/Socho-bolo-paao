@@ -15,15 +15,69 @@ from app.contracts.scheduling import BookAppointmentRequest, CheckAvailabilityRe
 from app.core.errors import ErrorCode
 from app.core.logging import get_logger
 from app.dependencies.container import ServiceContainer
+from app.voice.state import ConversationState, SupportedLocale
 
 logger = get_logger(__name__)
 
 
 class VoiceOrchestrator:
-    """Coordinates voice tool calls across independent feature services."""
+    """Coordinates voice tool calls, conversation state, and routing across feature services."""
 
     def __init__(self, services: ServiceContainer) -> None:
         self._services = services
+        self._sessions: dict[str, ConversationState] = {}
+
+    def get_state(self, session_id: str) -> ConversationState:
+        """Return or initialize the ConversationState for a voice session."""
+        if session_id not in self._sessions:
+            self._sessions[session_id] = ConversationState(session_id=session_id)
+        return self._sessions[session_id]
+
+    def set_language(self, session_id: str, locale: str) -> SupportedLocale:
+        """Switch active conversation language ('en' or 'hi') for the session."""
+        return self.get_state(session_id).set_locale(locale)
+
+    def update_booking_draft(
+        self,
+        session_id: str,
+        *,
+        name: str | None = None,
+        date: str | None = None,
+        time: str | None = None,
+        purpose: str | None = None,
+        duration_minutes: int | None = None,
+        email: str | None = None,
+    ) -> bool:
+        """Update in-progress booking details; returns True on mid-turn correction."""
+        return self.get_state(session_id).update_booking_draft(
+            name=name,
+            date=date,
+            time=time,
+            purpose=purpose,
+            duration_minutes=duration_minutes,
+            email=email,
+        )
+
+    def build_confirmation_prompt(self, session_id: str) -> str:
+        """Build a single-sentence confirmation prompt in the session's active language."""
+        state = self.get_state(session_id)
+        draft = state.pending_booking
+        if not draft.is_complete():
+            if state.locale == "hi":
+                return "Kripya apna naam, appointment ka kaam, tareekh aur samay batayein."
+            return "Please share your name, purpose, preferred date, and time so I can confirm."
+
+        email_part_en = f", with an invite to {draft.email}" if draft.email else ""
+        email_part_hi = f", aur email invite {draft.email} par" if draft.email else ""
+        if state.locale == "hi":
+            return (
+                f"Kya main {draft.name} ke liye {draft.date} ko {draft.time} baje "
+                f"{draft.purpose} ki appointment book kar doon{email_part_hi}?"
+            )
+        return (
+            f"Just to confirm, should I book {draft.purpose} for {draft.name} "
+            f"on {draft.date} at {draft.time}{email_part_en}?"
+        )
 
     def check_availability(
         self,
@@ -85,7 +139,10 @@ class VoiceOrchestrator:
                 ErrorCode.VALIDATION_ERROR,
                 "Invalid booking details provided.",
             )
-        return self._services.scheduling.book_appointment(ctx, req)
+        result = self._services.scheduling.book_appointment(ctx, req)
+        if result.ok and result.data and result.data.get("event_id") and ctx.session_id:
+            self.get_state(ctx.session_id).record_booked_event(str(result.data["event_id"]))
+        return result
 
     def attach_call_summary(
         self,
@@ -162,3 +219,53 @@ class VoiceOrchestrator:
         except PydanticValidationError:
             return ToolResult.failure(ErrorCode.VALIDATION_ERROR, "Invalid MCP tool request.")
         return self._services.mcp.call_tool(ctx, req)
+
+    def route_tool(
+        self,
+        ctx: RequestContext,
+        *,
+        tool_name: str,
+        arguments: dict[str, Any] | None = None,
+    ) -> ToolResult:
+        """Route a named tool call to the appropriate feature service or MCP fallback."""
+        args = arguments or {}
+        if tool_name == "check_availability":
+            return self.check_availability(
+                ctx,
+                date=str(args.get("date", "")),
+                time=args.get("time"),
+                duration_minutes=int(args.get("duration_minutes", 30)),
+            )
+        if tool_name == "book_appointment":
+            return self.book_appointment(
+                ctx,
+                name=str(args.get("name", "")),
+                date=str(args.get("date", "")),
+                time=str(args.get("time", "")),
+                purpose=str(args.get("purpose", "")),
+                duration_minutes=int(args.get("duration_minutes", 30)),
+                email=args.get("email"),
+                confirmed=bool(args.get("confirmed", False)),
+            )
+        if tool_name == "attach_call_summary":
+            return self.attach_call_summary(
+                ctx,
+                event_id=str(args.get("event_id", "")),
+                summary=str(args.get("summary", "")),
+            )
+        if tool_name == "search_knowledge":
+            return self.search_knowledge(
+                ctx,
+                query=str(args.get("query", "")),
+                top_k=int(args.get("top_k", 3)),
+                category=args.get("category"),
+            )
+        if tool_name == "request_handoff":
+            return self.request_handoff(
+                ctx,
+                reason=str(args.get("reason", "")),
+                summary=str(args.get("summary", "")),
+                priority=args.get("priority", "normal"),
+                callback_contact=args.get("callback_contact"),
+            )
+        return self.call_mcp_tool(ctx, tool_name=tool_name, arguments=args)
