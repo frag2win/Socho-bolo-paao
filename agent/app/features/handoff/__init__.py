@@ -1,6 +1,6 @@
 """Human Handoff feature (foundation)."""
 
 from app.features.handoff.mocks import MockHandoffService
-from app.features.handoff.service import UnconfiguredHandoffService
+from app.features.handoff.service import SQLiteHandoffService, UnconfiguredHandoffService
 
-__all__ = ["MockHandoffService", "UnconfiguredHandoffService"]
+__all__ = ["MockHandoffService", "SQLiteHandoffService", "UnconfiguredHandoffService"]
