@@ -31,22 +31,58 @@ class CalendarGateway(Protocol):
 
 
 class SchedulingRepository(Protocol):
-    """Port for scheduling-owned persistence (idempotency and booking audit log)."""
+    """Port for scheduling-owned persistence (idempotency, concurrency, and lifecycle)."""
 
-    def get_by_request_id(self, request_id: str) -> dict[str, Any] | None:
-        """Return a previously recorded booking for `request_id`, if any."""
+    def get_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        """Return a previously recorded booking for `idempotency_key`, if any."""
+        ...
+
+    def get_by_booking_id(self, booking_id: str) -> dict[str, Any] | None:
+        """Return a booking record by `booking_id`, if any."""
+        ...
+
+    def list_bookings_for_caller(
+        self, caller_id: str, *, status: str | None = None
+    ) -> list[dict[str, Any]]:
+        """List bookings owned by `caller_id`."""
+        ...
+
+    def busy_intervals(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+        """Return confirmed booking intervals overlapping [start, end)."""
         ...
 
     def record_booking(
         self,
         *,
+        booking_id: str,
+        idempotency_key: str,
         request_id: str,
         event_id: str,
+        caller_id: str | None,
         caller_name: str,
         purpose: str,
         start_at: datetime,
         end_at: datetime,
         attendee_email: str | None,
-    ) -> None:
-        """Persist a confirmed booking record."""
+    ) -> dict[str, Any]:
+        """Atomically verify no overlapping confirmed booking exists and insert the booking."""
+        ...
+
+    def reschedule_booking(
+        self,
+        *,
+        booking_id: str,
+        new_start_at: datetime,
+        new_end_at: datetime,
+    ) -> dict[str, Any]:
+        """Atomically reschedule a confirmed booking if no overlapping booking exists."""
+        ...
+
+    def cancel_booking(
+        self,
+        *,
+        booking_id: str,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Mark a booking as cancelled."""
         ...
