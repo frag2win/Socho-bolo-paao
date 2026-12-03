@@ -1,19 +1,111 @@
 @import 'tailwindcss';
 
 @theme inline {
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-sans: var(--font-dm-sans), var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-playfair), var(--font-instrument-serif), Georgia, serif;
+  --font-mono: var(--font-dm-mono), var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+  --font-display: var(--font-instrument-serif), var(--font-playfair), Georgia, serif;
+  --font-editorial: var(--font-jakarta), var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
+
+  --color-cream-50: #faf7f2;
+  --color-cream-100: #f7f3eb;
+  --color-cream-200: #efe8da;
+  --color-cream-300: #e4d8c3;
+
+  --color-espresso-950: #1d1611;
+  --color-espresso-900: #261e17;
+  --color-espresso-800: #2b211a;
+  --color-espresso-700: #3d3026;
+  --color-espresso-600: #6a5748;
+  --color-espresso-500: #8c7665;
+
+  --color-honey-300: #f0c987;
+  --color-honey-400: #e5b873;
+  --color-honey-500: #d8a96a;
+  --color-honey-600: #b87b2d;
+  --color-honey-700: #9e7142;
+
+  --color-sage-400: #5bb38e;
+  --color-sage-700: #2e6f56;
+}
+
+:root {
+  --bg: #f5f0e7;
+  --side: #eee7da;
+  --paper: #fffdf8;
+  --ink: #252c2a;
+  --muted: #77796f;
+  --line: rgba(37, 44, 42, 0.11);
+  --sage: #dfe8dc;
+  --green: #405b48;
+  --green-dark: #324a39;
+  --peach: #f2e0d3;
+  --rust: #ad7558;
+  --blue: #e0e8e9;
+  --amber: #c59557;
+  --wave-bg: #f5efe5;
+  --shadow-sm: 0 3px 12px rgba(65, 50, 32, 0.045);
+  --shadow-md: 0 14px 36px rgba(67, 52, 35, 0.1);
 }
 
 @layer base {
   html {
-    color-scheme: dark;
+    color-scheme: light;
   }
 
   body {
-    background-color: #09090b;
-    color: #f4f4f5;
+    background-color: #f5f0e7;
+    color: #252c2a;
+    overflow-x: hidden;
   }
+}
+
+.hero-sunlit {
+  background: linear-gradient(135deg, #d8a96a 0%, #b07e47 52%, #7d532d 100%);
+}
+
+.bg-paper-dots {
+  background-image: radial-gradient(rgba(43, 33, 26, 0.14) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.hairline-light {
+  border-color: rgba(43, 33, 26, 0.14);
+}
+
+.vertical-stamp {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+@keyframes pulseDot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.animate-pulse-dot {
+  animation: pulseDot 1s infinite;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(106, 87, 72, 0.32);
+  border-radius: 9999px;
 }
 
 @media (prefers-reduced-motion: reduce) {

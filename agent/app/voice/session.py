@@ -78,6 +78,7 @@ def create_agent_server(settings: Settings, services: ServiceContainer) -> Agent
             session_id=session_id,
         )
         scheduler.attach_mcp_toolset(settings.mcp)
+        scheduler.bind_room(ctx.room)
         await session.start(room=ctx.room, agent=scheduler)
         started = datetime.now(settings.calendar.tz)
         timer = asyncio.create_task(

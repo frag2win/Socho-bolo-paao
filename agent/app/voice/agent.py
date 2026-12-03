@@ -120,8 +120,25 @@ class Scheduler(Agent):
         )
         self._orchestrator = orchestrator
         self._session_id = session_id or str(uuid.uuid4())
+        self._room: Any = None
         self.booked_event_ids: list[str] = []
         self.mcp_enabled: bool = False
+
+    def bind_room(self, room: Any) -> None:
+        """Attach the active LiveKit room for publishing UI data-channel events."""
+        self._room = room
+
+    async def _publish_ui_event(self, payload: dict[str, Any]) -> None:
+        if self._room is None:
+            return
+        local_participant = getattr(self._room, "local_participant", None)
+        if local_participant is None:
+            return
+        try:
+            data = json.dumps(payload).encode("utf-8")
+            await local_participant.publish_data(data, reliable=True, topic="sbp.ui_events")
+        except Exception:
+            logger.debug("failed to publish sbp.ui_events payload", exc_info=True)
 
     def attach_mcp_toolset(self, mcp_settings: McpSettings) -> None:
         """Enable MCP tool routing at the composition boundary when configured."""
@@ -215,6 +232,21 @@ class Scheduler(Agent):
         )
         if result.ok and result.data and result.data.get("event_id"):
             self.booked_event_ids.append(str(result.data["event_id"]))
+        if result.ok and result.data:
+            await self._publish_ui_event(
+                {
+                    "type": "booking_updated",
+                    "action": "created",
+                    "booking": {
+                        "id": str(result.data.get("booking_id") or result.data.get("event_id", "")),
+                        "provider": name,
+                        "service": purpose,
+                        "date": date,
+                        "time": time,
+                        "status": "Confirmed",
+                    },
+                }
+            )
         return _spoken_message(
             result,
             "Booking failed due to a calendar error. Apologize and suggest trying again.",
@@ -277,6 +309,21 @@ class Scheduler(Agent):
             duration_minutes=duration_minutes,
             confirmed=True,
         )
+        if result.ok and result.data:
+            await self._publish_ui_event(
+                {
+                    "type": "booking_updated",
+                    "action": "rescheduled",
+                    "booking": {
+                        "id": str(result.data.get("booking_id", booking_id)),
+                        "provider": "Clinic Specialist",
+                        "service": "Rescheduled Visit",
+                        "date": new_date,
+                        "time": new_time,
+                        "status": "Rescheduled",
+                    },
+                }
+            )
         return _spoken_message(result, "Unable to reschedule that appointment right now.")
 
     @function_tool
@@ -300,6 +347,21 @@ class Scheduler(Agent):
             reason=reason,
             confirmed=True,
         )
+        if result.ok and result.data:
+            await self._publish_ui_event(
+                {
+                    "type": "booking_updated",
+                    "action": "cancelled",
+                    "booking": {
+                        "id": str(result.data.get("booking_id", booking_id)),
+                        "provider": "Clinic Specialist",
+                        "service": "Cancelled Visit",
+                        "date": "",
+                        "time": "",
+                        "status": "Cancelled",
+                    },
+                }
+            )
         return _spoken_message(result, "Unable to cancel that appointment right now.")
 
     @function_tool
@@ -365,6 +427,14 @@ class Scheduler(Agent):
             priority=priority,
             callback_contact=callback_contact,
         )
+        if result.ok and result.data:
+            await self._publish_ui_event(
+                {
+                    "type": "callback_requested",
+                    "ticket_id": str(result.data.get("ticket_id", "HO-1")),
+                    "summary": summary,
+                }
+            )
         return _spoken_message(
             result,
             "I've noted your request for a human team member to follow up.",

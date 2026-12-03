@@ -1,14 +1,27 @@
 'use client';
 
-import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { TokenSource, Track } from 'livekit-client';
-import { ArrowLeft, Mic, MicOff, PhoneOff, Radio, Send, Volume2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Menu,
+  Mic,
+  MicOff,
+  PhoneCall,
+  Plus,
+  Volume2,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import {
   RoomAudioRenderer,
   SessionProvider,
   useAgent,
+  useDataChannel,
   useEnsureRoom,
   useMediaDeviceSelect,
   useMultibandTrackVolume,
@@ -18,6 +31,14 @@ import {
   useStartAudio,
   useTrackToggle,
 } from '@livekit/components-react';
+import {
+  type BookingItem,
+  type SbpUiEvent,
+  copyForWhatsApp,
+  downloadIcs,
+  formatFriendlyDate,
+  shortProviderName,
+} from '@/lib/bookings';
 
 interface VoiceConsoleProps {
   tokenServerId?: string;
@@ -25,20 +46,47 @@ interface VoiceConsoleProps {
   agentName?: string;
 }
 
+type ActiveView = 'live-voice' | 'calendar';
+
+interface InlineCardState {
+  slotsOffered: { date: string; provider: string; slots: string[] } | null;
+  latestBooking: BookingItem | null;
+  callbackRequested: { ticket_id: string; summary: string } | null;
+}
+
+const QUICK_PHRASES = [
+  {
+    q: 'Kal shaam ke liye appointment book karna hai',
+    sub: 'See available times & book in one tap',
+  },
+  {
+    q: 'Aapki clinic timing kya hai?',
+    sub: 'Ask clinic hours in Hinglish',
+  },
+  {
+    q: 'Do you offer dental implants?',
+    sub: 'Check an unlisted service',
+  },
+  {
+    q: 'Connect me to a human receptionist',
+    sub: 'Request a calm front-desk callback',
+  },
+];
+
 function StartAudioFallback() {
   const room = useEnsureRoom();
   const { mergedProps } = useStartAudio({
     room,
     props: {
       className:
-        'inline-flex items-center gap-2 rounded-sm border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 font-mono text-xs text-amber-300 hover:bg-amber-500/20',
+        'inline-flex items-center gap-1.5 rounded-full border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 font-mono text-[10.5px] text-[#405b48] hover:bg-[#d3e0cf] transition-colors',
     },
   });
 
   return (
     <button type="button" {...mergedProps}>
-      <Volume2 className="h-3.5 w-3.5" />
-      <span>Enable Audio Playback</span>
+      <Volume2 className="h-3 w-3" />
+      <span>Enable Audio</span>
     </button>
   );
 }
@@ -58,16 +106,12 @@ function AgentErrorWatcher() {
       const reasons = agent.failureReasons;
       // Ava hangs up on her own at the end of a call (and at the time limit), which the
       // SDK reports as the agent leaving. That's a normal ending, not an error.
-      const agentHungUp = reasons.length > 0 && reasons.every((r) => /left the room/i.test(r));
+      const isNormalHangup = reasons.length > 0 && reasons.every((r) => /left the room/i.test(r));
 
-      if (agentHungUp) {
-        toast('Call ended', {
-          description: 'Thanks for talking to Ava.',
-        });
+      if (isNormalHangup) {
+        toast('Call ended — Thanks for talking to Ava.');
       } else {
-        toast.error('Session ended', {
-          description: reasons.length > 0 ? reasons.join(' · ') : 'Connection lost.',
-        });
+        toast.error(reasons.length > 0 ? reasons.join(' · ') : 'Connection lost.');
       }
       end();
     }
@@ -76,70 +120,67 @@ function AgentErrorWatcher() {
   return null;
 }
 
-function ReactiveVisualizer() {
+function SignatureWaveform() {
+  const { isConnected } = useSessionContext();
   const agent = useAgent();
   const bands = useMultibandTrackVolume(agent.microphoneTrack, {
-    bands: 16,
+    bands: 28,
     loPass: 100,
     hiPass: 600,
   });
+  const [idleHeights, setIdleHeights] = useState<number[]>(() => Array(28).fill(22));
 
-  const isConnecting = !agent.isConnected;
-  const isThinking = agent.isConnected && agent.state === 'thinking';
+  useEffect(() => {
+    if (isConnected && agent.isConnected && agent.state === 'speaking') return;
+    let raf = 0;
+    const tick = (ts: number) => {
+      const t = ts * 0.0046;
+      const next = Array.from({ length: 28 }, (_, i) => {
+        const centerDist = Math.abs((i - 13.5) / 13.5);
+        const envelope = 1 - centerDist * 0.28;
+        if (!isConnected) {
+          return (20 + Math.sin(t * 0.58 + i * 0.34) * 8) * envelope;
+        }
+        if (!agent.isConnected) {
+          const sweep = Math.max(0, Math.sin(t * 2.1 - i * 0.42));
+          return (26 + sweep * 44) * envelope;
+        }
+        if (agent.state === 'thinking') {
+          const pulse = Math.abs(Math.sin(t * 1.45 + i * 0.36));
+          return (20 + pulse * 26) * envelope;
+        }
+        return (20 + Math.sin(t * 0.9 + i * 0.34) * 10) * envelope;
+      });
+      setIdleHeights(next);
+      raf = window.requestAnimationFrame(tick);
+    };
+    raf = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(raf);
+  }, [isConnected, agent.isConnected, agent.state]);
 
-  return (
-    <div className="flex h-24 items-center justify-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-6">
-      {bands.map((level, idx) => {
-        const scaled = Math.min(100, Math.max(14, Math.round(level * 140)));
-        const barColor = isConnecting || isThinking ? 'bg-amber-400' : 'bg-emerald-400';
-        return (
-          <span
-            key={idx}
-            style={{ height: `${isConnecting ? 20 : scaled}%` }}
-            className={`w-1.5 rounded-sm transition-all duration-75 ${barColor} ${
-              isConnecting ? 'animate-pulse opacity-60' : 'opacity-90'
-            }`}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-function StatusBadge() {
-  const { isConnected } = useSessionContext();
-  const agent = useAgent();
-
-  let label = 'Idle';
-  let dotClass = 'bg-zinc-500';
-  let pillClass = 'border-zinc-800 bg-zinc-900 text-zinc-400';
-
-  if (isConnected) {
-    if (!agent.isConnected) {
-      label = 'Waking up agent (up to 60s on first call)';
-      dotClass = 'bg-amber-400 animate-pulse';
-      pillClass = 'border-amber-500/30 bg-amber-500/10 text-amber-300';
-    } else if (agent.state === 'thinking') {
-      label = 'Thinking';
-      dotClass = 'bg-amber-400 animate-pulse';
-      pillClass = 'border-amber-500/30 bg-amber-500/10 text-amber-300';
-    } else if (agent.state === 'speaking') {
-      label = 'Speaking';
-      dotClass = 'bg-emerald-400 animate-pulse';
-      pillClass = 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
-    } else {
-      label = 'Listening';
-      dotClass = 'bg-emerald-400';
-      pillClass = 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300';
-    }
-  }
+  const isSpeaking = isConnected && agent.isConnected && agent.state === 'speaking';
 
   return (
     <div
-      className={`inline-flex items-center gap-2 rounded-sm border px-2.5 py-1 font-mono text-xs ${pillClass}`}
+      className="flex h-[122px] items-center justify-between gap-1.5 overflow-hidden rounded-xl border border-[#252c2a]/10 bg-[#f5efe5] px-5 py-4"
+      aria-label="Voice speaking visualizer"
     >
-      <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
-      <span>{label}</span>
+      {Array.from({ length: 28 }, (_, i) => {
+        const level = bands[i] ?? 0;
+        const height = isSpeaking
+          ? Math.min(96, Math.max(20, Math.round(level * 150)))
+          : Math.round(idleHeights[i] ?? 22);
+        return (
+          <div
+            key={i}
+            style={{
+              height: `${height}%`,
+              opacity: isSpeaking ? 1 : isConnected ? 0.85 : 0.66,
+            }}
+            className="max-w-[18px] min-w-[5px] flex-1 rounded-full bg-[#c59557] transition-[height] duration-75"
+          />
+        );
+      })}
     </div>
   );
 }
@@ -148,15 +189,34 @@ function ConsoleInner() {
   const { isConnected, start, end } = useSessionContext();
   const agent = useAgent();
   const { messages, send, isSending } = useSessionMessages();
-  const [chatInput, setChatInput] = useState('');
+
+  const [activeView, setActiveView] = useState<ActiveView>('live-voice');
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [contextBanner, setContextBanner] = useState<{
+    eyebrow: string;
+    title: string;
+  } | null>(null);
+
+  const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [calMonth, setCalMonth] = useState(() => new Date(2026, 11, 1));
+  const [selectedDateIso, setSelectedDateIso] = useState<string | null>(null);
+  const [inlineCards, setInlineCards] = useState<InlineCardState>({
+    slotsOffered: null,
+    latestBooking: null,
+    callbackRequested: null,
+  });
+
+  // Modals (Add Booking / Reschedule)
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [rescheduleTarget, setRescheduleTarget] = useState<BookingItem | null>(null);
+
   const transcriptEndRef = useRef<HTMLDivElement>(null);
 
   const micToggle = useTrackToggle({
     source: Track.Source.Microphone,
-    onDeviceError: (err) => {
-      toast.error('Microphone error', { description: err.message });
-    },
+    onDeviceError: (err) => toast.error(err.message),
   });
 
   const {
@@ -168,212 +228,1127 @@ function ConsoleInner() {
     requestPermissions: isConnected,
   });
 
+  // Initial load from GET /api/bookings
+  useEffect(() => {
+    let active = true;
+    fetch('/api/bookings')
+      .then((res) => (res.ok ? res.json() : { bookings: [] }))
+      .then((data: { bookings?: BookingItem[] }) => {
+        if (active && Array.isArray(data.bookings)) {
+          setBookings(data.bookings);
+        }
+      })
+      .catch(() => {
+        // Fallback silently to empty list if route unavailable
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Subscribe to backend sbp.ui_events over LiveKit data channel
+  const handleUiEvent = useCallback((msg: { payload: Uint8Array }) => {
+    try {
+      const decoded = new TextDecoder().decode(msg.payload);
+      const event = JSON.parse(decoded) as SbpUiEvent;
+
+      if (event.type === 'booking_updated') {
+        setBookings((prev) => {
+          const idx = prev.findIndex((b) => b.id === event.booking.id);
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = event.booking;
+            return copy;
+          }
+          return [event.booking, ...prev];
+        });
+        setInlineCards((prev) => ({
+          ...prev,
+          latestBooking: event.booking,
+          slotsOffered: null,
+        }));
+        toast(`Appointment ${event.action}: ${event.booking.service} (${event.booking.time}).`);
+      } else if (event.type === 'slots_offered') {
+        setInlineCards((prev) => ({
+          ...prev,
+          slotsOffered: {
+            date: event.date,
+            provider: event.provider,
+            slots: event.slots,
+          },
+        }));
+      } else if (event.type === 'callback_requested') {
+        setInlineCards((prev) => ({
+          ...prev,
+          callbackRequested: {
+            ticket_id: event.ticket_id,
+            summary: event.summary,
+          },
+        }));
+        toast('Front desk callback requested.');
+      }
+    } catch {
+      // Ignore malformed non-UI payloads
+    }
+  }, []);
+
+  useDataChannel('sbp.ui_events', handleUiEvent);
+
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [messages.length, inlineCards]);
 
-  const handleStart = async () => {
+  const upcomingCount = useMemo(
+    () => bookings.filter((b) => b.status === 'Confirmed' || b.status === 'Rescheduled').length,
+    [bookings]
+  );
+
+  // Latest captions pair
+  const latestCallerMsg = [...messages].reverse().find((m) => m.from?.isLocal)?.message;
+  const latestAgentMsg = [...messages].reverse().find((m) => !m.from?.isLocal)?.message;
+
+  // Status pill calculation
+  let statusText = 'Ready';
+  let statusMode: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' = 'idle';
+  let waveStateText = 'READY TO TALK';
+
+  if (isConnected) {
+    if (!agent.isConnected) {
+      statusText = 'Connecting to Ava...';
+      statusMode = 'connecting';
+      waveStateText = 'CONNECTING TO AVA...';
+    } else if (agent.state === 'thinking') {
+      statusText = 'Thinking';
+      statusMode = 'thinking';
+      waveStateText = 'CHECKING SCHEDULE...';
+    } else if (agent.state === 'speaking') {
+      statusText = 'Ava speaking';
+      statusMode = 'speaking';
+      waveStateText = 'AVA SPEAKING';
+    } else {
+      statusText = 'Listening';
+      statusMode = 'listening';
+      waveStateText = micToggle.enabled ? 'LISTENING' : 'MIC MUTED';
+    }
+  }
+
+  const ensureConnectedAndSend = async (text: string) => {
+    if (!isConnected) {
+      setStarting(true);
+      try {
+        await start();
+      } catch (err: unknown) {
+        toast.error(err instanceof Error ? err.message : 'Could not start call.');
+        setStarting(false);
+        return;
+      }
+      setStarting(false);
+    }
+    try {
+      await send(text);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Could not send message.');
+    }
+  };
+
+  const handleToggleCall = async () => {
+    if (isConnected) {
+      end();
+      toast('Voice call ended.');
+      return;
+    }
     setStarting(true);
     try {
       await start();
-    } catch (error: unknown) {
-      toast.error('Could not start the call', {
-        description: error instanceof Error ? error.message : String(error),
-      });
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Could not start call.');
     } finally {
       setStarting(false);
     }
   };
 
-  const handleSend = async (e: FormEvent) => {
+  const handleChatSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const trimmed = chatInput.trim();
-    if (!trimmed || !isConnected || isSending) return;
+    const val = chatInput.trim();
+    if (!val || isSending) return;
     setChatInput('');
-    try {
-      await send(trimmed);
-    } catch (error: unknown) {
-      toast.error('Message failed', {
-        description: error instanceof Error ? error.message : String(error),
-      });
-    }
+    await ensureConnectedAndSend(val);
   };
 
+  const handleManageWithAva = async (b: BookingItem) => {
+    setActiveView('live-voice');
+    setContextBanner({
+      eyebrow: 'MANAGING APPOINTMENT',
+      title: `${b.provider} — ${b.service} (${formatFriendlyDate(b.date)}, ${b.time})`,
+    });
+    await ensureConnectedAndSend(
+      `I want to reschedule or cancel my appointment #${b.id} with ${b.provider} on ${b.date} at ${b.time}.`
+    );
+  };
+
+  const handleBookAgainWithAva = async (b: BookingItem) => {
+    setActiveView('live-voice');
+    setContextBanner({
+      eyebrow: 'BOOKING FOLLOW-UP WITH',
+      title: `${b.provider} — ${b.service}`,
+    });
+    await ensureConnectedAndSend(
+      `I'd like to book a new appointment with ${b.provider} for ${b.service}.`
+    );
+  };
+
+  // Calendar grid computation
+  const calCells = useMemo(() => {
+    const y = calMonth.getFullYear();
+    const m = calMonth.getMonth();
+    const firstDay = new Date(y, m, 1);
+    const lastDay = new Date(y, m + 1, 0);
+    const startOffset = (firstDay.getDay() + 6) % 7;
+
+    return Array.from({ length: 42 }, (_, i) => {
+      const dayNum = i - startOffset + 1;
+      const cellDate = new Date(y, m, dayNum);
+      const cellIso = `${cellDate.getFullYear()}-${String(cellDate.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(cellDate.getDate()).padStart(2, '0')}`;
+      return {
+        iso: cellIso,
+        day: cellDate.getDate(),
+        isMuted: dayNum < 1 || dayNum > lastDay.getDate(),
+        dayBookings: bookings.filter((b) => b.date === cellIso),
+      };
+    });
+  }, [calMonth, bookings]);
+
+  const visibleBookings = useMemo(
+    () =>
+      bookings
+        .filter((b) => !selectedDateIso || b.date === selectedDateIso)
+        .sort((a, b) => b.date.localeCompare(a.date)),
+    [bookings, selectedDateIso]
+  );
+
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-950 text-zinc-100">
-      {/* Top Bar */}
-      <header className="border-b border-zinc-800 bg-zinc-950/90">
-        <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-4">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 rounded-sm border border-zinc-800 bg-zinc-900/70 px-2.5 py-1 font-mono text-xs text-zinc-300 transition-colors hover:border-zinc-700 hover:text-zinc-100"
+    <div className="flex min-h-screen bg-[#f5f0e7] text-[#252c2a]">
+      {sidebarOpen && (
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-25 bg-[#252c2a]/35 md:hidden"
+        />
+      )}
+
+      {/* STICKY LEFT SIDEBAR — STRICTLY 2 VIEWS */}
+      <aside
+        aria-label="Appointments Navigation"
+        className={`fixed top-0 bottom-0 left-0 z-30 flex h-dvh w-[245px] flex-none flex-col border-r border-[#252c2a]/10 bg-[#eee7da] px-4 py-5 transition-transform duration-200 md:sticky md:h-screen md:translate-x-0 ${
+          sidebarOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setActiveView('live-voice');
+            setSidebarOpen(false);
+          }}
+          className="flex items-center gap-2.5 px-2 pb-6 text-left"
+        >
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[10px] border border-[#405b48]/15 bg-[#dfe8dc] text-[#405b48]">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Home</span>
-            </Link>
-            <span className="hidden font-mono text-xs font-bold tracking-wider text-zinc-300 sm:inline">
-              SOCHO BOLO PAO
+              <path d="M2 10v4" />
+              <path d="M6 6v12" />
+              <path d="M10 3v18" />
+              <path d="M14 8v8" />
+              <path d="M18 5v14" />
+              <path d="M22 10v4" />
+            </svg>
+          </span>
+          <span>
+            <span className="block font-serif text-[18px] leading-tight font-bold tracking-tight text-[#252c2a]">
+              Socho Bolo Pao
             </span>
+            <span className="mt-0.5 block font-mono text-[9px] tracking-[0.13em] text-[#77796f] uppercase">
+              VOICE APPOINTMENTS
+            </span>
+          </span>
+        </button>
+
+        <div className="px-2.5 pt-2 pb-1.5 font-mono text-[9.5px] tracking-[0.16em] text-[#8f897c] uppercase">
+          APPOINTMENTS
+        </div>
+        <nav className="grid gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('live-voice');
+              setSidebarOpen(false);
+            }}
+            className={`flex w-full items-center justify-between gap-2.5 rounded-[9px] px-3 py-2.5 text-left text-[13.5px] transition-colors ${
+              activeView === 'live-voice'
+                ? 'bg-[#dfe8dc] font-semibold text-[#2c4735]'
+                : 'font-medium text-[#5c635b] hover:bg-[#e6dfd2] hover:text-[#252c2a]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Mic className="h-4 w-4" />
+              <span>Live Voice Call</span>
+            </span>
+            {isConnected && (
+              <span className="rounded-full bg-[#c59557]/25 px-2 py-0.5 font-mono text-[10px] font-medium text-[#8b5b22]">
+                LIVE
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('calendar');
+              setSidebarOpen(false);
+            }}
+            className={`flex w-full items-center justify-between gap-2.5 rounded-[9px] px-3 py-2.5 text-left text-[13.5px] transition-colors ${
+              activeView === 'calendar'
+                ? 'bg-[#dfe8dc] font-semibold text-[#2c4735]'
+                : 'font-medium text-[#5c635b] hover:bg-[#e6dfd2] hover:text-[#252c2a]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Calendar className="h-4 w-4" />
+              <span>Calendar &amp; Bookings</span>
+            </span>
+            <span className="rounded-full bg-[#405b48]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#405b48]">
+              {upcomingCount}
+            </span>
+          </button>
+        </nav>
+
+        <div className="mt-auto grid gap-3 pt-4">
+          <div className="rounded-[11px] border border-[#d9cfbd] bg-[#e6dfd1] p-3.5">
+            <small className="block font-mono text-[9px] tracking-[0.13em] text-[#84735e] uppercase">
+              SPEAK NATURALLY
+            </small>
+            <strong className="mt-1.5 mb-1 block font-serif text-base font-semibold text-[#252c2a]">
+              English or Hindi.
+            </strong>
+            <p className="text-[11.5px] leading-relaxed text-[#6b675c]">
+              Ask Ava to book, move, or check clinic timings anytime.
+            </p>
           </div>
 
-          <StatusBadge />
+          <Link
+            href="/"
+            className="inline-flex w-fit items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-xs font-medium text-[#77796f] transition-colors hover:bg-[#252c2a]/5 hover:text-[#252c2a]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            <span>Back to Landing</span>
+          </Link>
 
-          <div className="flex items-center gap-2 font-mono text-xs">
-            <Radio
-              className={`h-3.5 w-3.5 ${isConnected ? 'text-emerald-400' : 'text-zinc-600'}`}
-            />
-            <span className={isConnected ? 'text-emerald-400' : 'text-zinc-500'}>
-              {isConnected ? 'CONNECTED' : 'OFFLINE'}
+          <div className="flex items-center gap-2.5 border-t border-[#252c2a]/10 px-1.5 pt-3">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#405b48] font-serif text-sm font-semibold text-[#fffdf8]">
+              S
             </span>
+            <div>
+              <b className="block text-[12.5px] font-semibold text-[#252c2a]">Patient Desk</b>
+              <small className="block font-mono text-[10px] text-[#77796f]">Voice Reception</small>
+            </div>
           </div>
         </div>
-      </header>
+      </aside>
 
-      {/* Center Stage */}
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-4 px-4 py-6 sm:px-6">
-        {!isConnected ? (
-          <div className="my-auto flex flex-col items-center justify-center rounded-md border border-zinc-800 bg-zinc-900/70 px-6 py-16 text-center">
-            <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-sm border border-emerald-500/30 bg-emerald-500/10 text-emerald-400">
-              <Mic className="h-5 w-5" />
-            </div>
-            <h1 className="text-2xl font-semibold text-zinc-100">Voice Scheduling Console</h1>
-            <p className="mt-2 max-w-md text-sm text-zinc-400">
-              Talk to Ava in English or Hindi to check availability, book, reschedule, or ask policy
-              questions.
-            </p>
+      {/* MAIN COLUMN */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-3 border-b border-[#252c2a]/10 bg-[#fbf8f1]/90 px-4 backdrop-blur-md sm:px-8">
+          <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
-              disabled={starting}
-              onClick={handleStart}
-              className="mt-6 inline-flex items-center gap-2 rounded-sm bg-emerald-500 px-6 py-3 font-mono text-xs font-semibold tracking-wider text-zinc-950 uppercase transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open navigation menu"
+              className="grid h-9 w-9 place-items-center rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] text-[#555e57] md:hidden"
             >
-              <Mic className="h-4 w-4" />
-              <span>{starting ? 'Connecting...' : 'Start Voice Session'}</span>
+              <Menu className="h-4 w-4" />
             </button>
-            <p className="mt-5 font-mono text-xs text-zinc-500">
-              Try: &ldquo;I&apos;d like to book a dental checkup tomorrow at 2 PM.&rdquo;
-            </p>
+            <span className="truncate font-mono text-[11px] text-[#77796f]">
+              {activeView === 'live-voice'
+                ? 'appointments / live-voice'
+                : 'appointments / calendar-bookings'}
+            </span>
           </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-mono text-xs text-zinc-500">
-                {agent.isConnected ? 'LIVE AUDIO + TRANSCRIPT' : 'INITIALIZING AGENT WORKER...'}
-              </span>
-              <StartAudioFallback />
+
+          <div className="flex items-center gap-2.5">
+            <div
+              aria-live="polite"
+              className="inline-flex items-center gap-2 rounded-full border border-[#252c2a]/10 bg-[#fffdf8] px-3.5 py-1.5 font-mono text-[11px] text-[#77796f]"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  statusMode === 'listening'
+                    ? 'bg-[#405b48]'
+                    : statusMode === 'connecting'
+                      ? 'animate-pulse-dot bg-[#c59557]'
+                      : statusMode === 'thinking'
+                        ? 'animate-pulse-dot bg-[#ad7558]'
+                        : statusMode === 'speaking'
+                          ? 'bg-[#c59557] shadow-[0_0_0_4px_rgba(197,149,87,0.24)]'
+                          : 'bg-[#a4a69d]'
+                }`}
+              />
+              <span>{statusText}</span>
             </div>
+          </div>
+        </header>
 
-            <ReactiveVisualizer />
-
-            {/* Live Transcript */}
-            <div className="flex-1 overflow-y-auto rounded-md border border-zinc-800 bg-zinc-900/50 p-4">
-              {messages.length === 0 ? (
-                <div className="flex h-full min-h-48 items-center justify-center font-mono text-xs text-zinc-500">
-                  {agent.isConnected
-                    ? 'Ava is listening. Speak or type below.'
-                    : 'Waiting for Ava to join the room...'}
+        <main className="mx-auto w-full max-w-[1180px] px-4 pt-8 pb-16 sm:px-8">
+          {/* VIEW 1: LIVE VOICE CALL */}
+          {activeView === 'live-voice' && (
+            <div className="mx-auto max-w-[860px]">
+              <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <div className="font-mono text-[10px] tracking-[0.16em] text-[#8f7455] uppercase">
+                    VOICE RECEPTION
+                  </div>
+                  <h1 className="my-1.5 font-serif text-3xl font-semibold tracking-tight text-[#252c2a] sm:text-4xl">
+                    Talk to Ava.
+                  </h1>
+                  <p className="text-[13.5px] text-[#77796f]">
+                    Speak naturally in English or Hindi to book, reschedule, or check clinic hours.
+                  </p>
                 </div>
-              ) : (
-                <div className="space-y-3">
-                  {messages.map((msg) => {
-                    const isLocal = msg.from?.isLocal ?? false;
-                    return (
-                      <div
-                        key={msg.id}
-                        className={`rounded-sm border p-3 text-sm ${
-                          isLocal
-                            ? 'ml-auto max-w-xl border-zinc-700 bg-zinc-900 text-zinc-100'
-                            : 'mr-auto max-w-xl border-emerald-500/30 bg-emerald-500/5 text-zinc-100'
+
+                <button
+                  type="button"
+                  disabled={starting}
+                  onClick={handleToggleCall}
+                  className={`inline-flex items-center gap-2 rounded-[9px] px-4 py-2.5 text-[13px] font-semibold text-[#fffdf8] transition-colors disabled:opacity-60 ${
+                    isConnected
+                      ? 'bg-[#9f493c] hover:bg-[#873c31]'
+                      : 'bg-[#405b48] hover:bg-[#324a39]'
+                  }`}
+                >
+                  <Mic className="h-4 w-4" />
+                  <span>
+                    {starting ? 'Connecting...' : isConnected ? 'End Call' : 'Start Voice Call'}
+                  </span>
+                </button>
+              </div>
+
+              {contextBanner && (
+                <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#405b48]/25 bg-[#dfe8dc] px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <Calendar className="h-4 w-4 shrink-0 text-[#405b48]" />
+                    <div className="min-w-0">
+                      <small className="block font-mono text-[9.5px] tracking-[0.1em] text-[#405b48] uppercase">
+                        {contextBanner.eyebrow}
+                      </small>
+                      <strong className="block truncate text-[13.5px] text-[#252c2a]">
+                        {contextBanner.title}
+                      </strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setContextBanner(null)}
+                    className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-2.5 py-1 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
+
+              <div className="grid gap-5">
+                {/* SIGNATURE SPEAKING CARD */}
+                <article className="rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                    <span className="font-mono text-[11px] tracking-[0.08em] text-[#77796f]">
+                      VOICE RECEPTION · ENGLISH &amp; HINDI
+                    </span>
+                    <span className="font-mono text-[11px] font-medium tracking-[0.08em] text-[#405b48]">
+                      {waveStateText}
+                    </span>
+                  </div>
+
+                  <SignatureWaveform />
+
+                  {/* Latest Captions Pair */}
+                  <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+                    <div className="min-h-[82px] rounded-[11px] border border-[#252c2a]/10 bg-[#f5f0e7] px-4 py-3.5">
+                      <div className="mb-1.5 font-mono text-[10px] tracking-[0.08em] text-[#77796f]">
+                        YOU (HINDI / ENGLISH)
+                      </div>
+                      <div className="text-[13.5px] leading-relaxed text-[#252c2a]">
+                        {latestCallerMsg
+                          ? `"${latestCallerMsg}"`
+                          : '"Kal shaam ke liye appointment book karna hai."'}
+                      </div>
+                    </div>
+                    <div className="min-h-[82px] rounded-[11px] border border-[#405b48]/20 bg-[#f4f7f2] px-4 py-3.5">
+                      <div className="mb-1.5 font-mono text-[10px] tracking-[0.08em] text-[#405b48]">
+                        AVA (RECEPTION)
+                      </div>
+                      <div className="text-[13.5px] leading-relaxed text-[#252c2a]">
+                        {latestAgentMsg
+                          ? `"${latestAgentMsg}"`
+                          : '"Namaste! Tap Start Voice Call or pick a question below — I\'m here to help."'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Controls Bar */}
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#252c2a]/10 pt-3.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => micToggle.toggle()}
+                        disabled={!isConnected || micToggle.pending}
+                        className={`inline-flex items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                          !micToggle.enabled
+                            ? 'border-[#ad7558]/35 bg-[#f2e0d3] text-[#844c33]'
+                            : 'border-[#252c2a]/10 bg-[#fffdf8] text-[#252c2a] hover:bg-[#f5f0e7]'
                         }`}
                       >
-                        <div className="mb-1 font-mono text-[11px] tracking-wider text-zinc-500 uppercase">
-                          {isLocal ? 'You' : 'Ava'}
+                        {micToggle.enabled ? (
+                          <Mic className="h-3.5 w-3.5" />
+                        ) : (
+                          <MicOff className="h-3.5 w-3.5" />
+                        )}
+                        <span>{micToggle.enabled ? 'Mute' : 'Unmute'}</span>
+                      </button>
+
+                      {audioDevices.length > 0 && (
+                        <select
+                          aria-label="Microphone device"
+                          value={activeDeviceId}
+                          onChange={(e) => setActiveMediaDevice(e.target.value)}
+                          className="max-w-[180px] truncate rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-2.5 py-1.5 text-xs text-[#252c2a] focus:border-[#889e86] focus:outline-none"
+                        >
+                          {audioDevices.map((d) => (
+                            <option key={d.deviceId} value={d.deviceId}>
+                              {d.label || `Mic ${d.deviceId.slice(0, 6)}`}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      <StartAudioFallback />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={starting}
+                      onClick={handleToggleCall}
+                      className={`inline-flex items-center gap-1.5 rounded-[9px] px-4 py-2 text-[12.5px] font-semibold text-[#fffdf8] transition-colors disabled:opacity-60 ${
+                        isConnected
+                          ? 'bg-[#9f493c] hover:bg-[#873c31]'
+                          : 'bg-[#405b48] hover:bg-[#324a39]'
+                      }`}
+                    >
+                      <span>
+                        {starting ? 'Connecting...' : isConnected ? 'End Call' : 'Start Call'}
+                      </span>
+                    </button>
+                  </div>
+                </article>
+
+                {/* LIVE CONVERSATION & QUIET-ROOM BAR */}
+                <article className="rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
+                  <div className="mb-3.5 flex items-center justify-between gap-2">
+                    <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
+                      Live Conversation
+                    </h2>
+                    <span className="rounded-full border border-[#252c2a]/10 bg-[#f5f0e7] px-2.5 py-1 font-mono text-[10px] tracking-[0.05em] text-[#77796f] uppercase">
+                      English &amp; Hindi
+                    </span>
+                  </div>
+
+                  <div
+                    aria-live="polite"
+                    className="mb-4 flex max-h-[390px] min-h-[190px] flex-col gap-3.5 overflow-y-auto pr-1"
+                  >
+                    {messages.length === 0 ? (
+                      <div className="flex flex-col items-start gap-1.5">
+                        <span className="font-mono text-[10px] text-[#77796f]">AVA</span>
+                        <div className="max-w-[88%] rounded-xl border border-[#405b48]/15 bg-[#dfe8dc] px-4 py-3 text-[13.5px] leading-relaxed text-[#252c2a]">
+                          Namaste! Main Ava hoon. Tap Start Voice Call, try any quick phrase below,
+                          or type a message to book or check clinic hours.
                         </div>
-                        <p className="leading-relaxed whitespace-pre-wrap">{msg.message}</p>
                       </div>
+                    ) : (
+                      messages.map((msg) => {
+                        const isCaller = msg.from?.isLocal ?? false;
+                        return (
+                          <div
+                            key={msg.id}
+                            className={`flex flex-col gap-1.5 ${
+                              isCaller ? 'items-end' : 'items-start'
+                            }`}
+                          >
+                            <span className="font-mono text-[10px] text-[#77796f]">
+                              {isCaller ? 'YOU' : 'AVA'}
+                            </span>
+                            <div
+                              className={`max-w-[88%] rounded-xl border px-4 py-3 text-[13.5px] leading-relaxed text-[#252c2a] ${
+                                isCaller
+                                  ? 'border-[#ad7558]/20 bg-[#f2e0d3]'
+                                  : 'border-[#405b48]/15 bg-[#dfe8dc]'
+                              }`}
+                            >
+                              {msg.message}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+
+                    {/* Tap-or-Speak Slot Pills from sbp.ui_events */}
+                    {inlineCards.slotsOffered && inlineCards.slotsOffered.slots.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {inlineCards.slotsOffered.slots.map((slot) => (
+                          <button
+                            key={slot}
+                            type="button"
+                            onClick={() => ensureConnectedAndSend(`Please book the ${slot} slot`)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#405b48]/30 bg-[#fffdf8] px-3 py-1.5 text-xs font-semibold text-[#324a39] transition-all hover:-translate-y-0.5 hover:border-[#405b48] hover:bg-[#405b48] hover:text-[#fffdf8]"
+                          >
+                            <span>{slot}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Inline Booking Confirmation Card from sbp.ui_events */}
+                    {inlineCards.latestBooking && (
+                      <div className="w-full max-w-[440px] rounded-xl border border-[#405b48]/20 bg-[#fffdf8] p-4 shadow-sm">
+                        <div className="mb-2 flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10.5px] text-[#77796f]">
+                            REF #{inlineCards.latestBooking.id}
+                          </span>
+                          <span className="rounded-full bg-[#dfe8dc] px-2.5 py-0.5 font-mono text-[10px] text-[#405b48] uppercase">
+                            {inlineCards.latestBooking.status}
+                          </span>
+                        </div>
+                        <div className="font-serif text-[17px] font-semibold text-[#252c2a]">
+                          {inlineCards.latestBooking.provider} — {inlineCards.latestBooking.service}
+                        </div>
+                        <div className="mt-1 font-mono text-[11.5px] text-[#405b48]">
+                          {formatFriendlyDate(inlineCards.latestBooking.date)} ·{' '}
+                          {inlineCards.latestBooking.time}
+                        </div>
+                        <div className="mt-3 flex flex-wrap gap-2 border-t border-[#252c2a]/10 pt-2.5">
+                          <button
+                            type="button"
+                            onClick={() => setActiveView('calendar')}
+                            className="rounded-[9px] border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 text-xs font-semibold text-[#324a39] hover:bg-[#d2e0ce]"
+                          >
+                            View in Calendar →
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadIcs(inlineCards.latestBooking!)}
+                            className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                          >
+                            Add to Calendar (.ics)
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Calm Front-Desk Callback Card from sbp.ui_events */}
+                    {inlineCards.callbackRequested && (
+                      <div className="w-full max-w-[440px] rounded-xl border border-[#ad7558]/30 bg-[#f2e0d3] p-4">
+                        <div className="mb-1 flex items-center gap-2 text-[13.5px] font-bold text-[#7c462e]">
+                          <PhoneCall className="h-4 w-4" />
+                          <span>Front Desk Callback Requested</span>
+                        </div>
+                        <p className="text-[12.5px] leading-relaxed text-[#6b422d]">
+                          {inlineCards.callbackRequested.summary} (Ticket #
+                          {inlineCards.callbackRequested.ticket_id})
+                        </p>
+                      </div>
+                    )}
+
+                    <div ref={transcriptEndRef} />
+                  </div>
+
+                  {/* Quick-Try Chips */}
+                  <div className="mb-2 font-mono text-[10px] tracking-[0.1em] text-[#77796f] uppercase">
+                    Try Saying or Tap to Ask
+                  </div>
+                  <div className="mb-3.5 grid grid-cols-1 gap-2 md:grid-cols-2">
+                    {QUICK_PHRASES.map((item) => (
+                      <button
+                        key={item.q}
+                        type="button"
+                        onClick={() => ensureConnectedAndSend(item.q)}
+                        className="rounded-[10px] border border-[#252c2a]/10 bg-[#f5f0e7] px-3 py-2.5 text-left transition-colors hover:border-[#405b48]/35 hover:bg-[#efe7d8]"
+                      >
+                        <span className="block text-[12.5px] font-semibold text-[#252c2a]">
+                          &ldquo;{item.q}&rdquo;
+                        </span>
+                        <span className="mt-0.5 block font-mono text-[10px] text-[#405b48]">
+                          {item.sub}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Quiet-Room Text Bar */}
+                  <form onSubmit={handleChatSubmit} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      placeholder="In a quiet room? Type a message instead..."
+                      autoComplete="off"
+                      className="min-w-0 flex-1 rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] text-[#252c2a] focus:border-[#889e86] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={isSending || !chatInput.trim()}
+                      className="rounded-[9px] bg-[#405b48] px-4 py-2 text-[13px] font-semibold text-[#fffdf8] transition-colors hover:bg-[#324a39] disabled:opacity-55"
+                    >
+                      Send
+                    </button>
+                  </form>
+                </article>
+              </div>
+            </div>
+          )}
+
+          {/* VIEW 2: CALENDAR & BOOKINGS */}
+          {activeView === 'calendar' && (
+            <div>
+              <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <div className="font-mono text-[10px] tracking-[0.16em] text-[#8f7455] uppercase">
+                    YOUR SCHEDULE
+                  </div>
+                  <h1 className="my-1.5 font-serif text-3xl font-semibold tracking-tight text-[#252c2a] sm:text-4xl">
+                    Calendar &amp; Bookings.
+                  </h1>
+                  <p className="text-[13.5px] text-[#77796f]">
+                    See who you&apos;re booked with, save invites, or reschedule with Ava in one
+                    tap.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(true)}
+                  className="inline-flex items-center gap-2 rounded-[9px] bg-[#405b48] px-4 py-2.5 text-[13px] font-semibold text-[#fffdf8] hover:bg-[#324a39]"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>Add Booking</span>
+                </button>
+              </div>
+
+              {/* Monthly Calendar */}
+              <article className="rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
+                <div className="mb-3.5 flex items-center justify-between gap-2">
+                  <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
+                    {calMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+                  </h2>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label="Previous month"
+                      onClick={() =>
+                        setCalMonth((d) => new Date(d.getFullYear(), d.getMonth() - 1, 1))
+                      }
+                      className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] p-2 hover:bg-[#f5f0e7]"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next month"
+                      onClick={() =>
+                        setCalMonth((d) => new Date(d.getFullYear(), d.getMonth() + 1, 1))
+                      }
+                      className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] p-2 hover:bg-[#f5f0e7]"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-7 gap-1.5">
+                  {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => (
+                    <div
+                      key={d}
+                      className="py-1.5 text-center font-mono text-[10px] text-[#77796f]"
+                    >
+                      {d}
+                    </div>
+                  ))}
+                  {calCells.map((cell) => {
+                    const isSelected = cell.iso === selectedDateIso;
+                    return (
+                      <button
+                        key={cell.iso}
+                        type="button"
+                        onClick={() =>
+                          setSelectedDateIso((prev) => (prev === cell.iso ? null : cell.iso))
+                        }
+                        className={`flex min-h-[58px] w-full flex-col items-start gap-1 rounded-lg border p-1.5 text-left font-mono text-[11px] transition-colors sm:min-h-[72px] ${
+                          isSelected
+                            ? 'border-[#405b48] shadow-[0_0_0_2px_rgba(64,91,72,0.2)]'
+                            : 'border-[#252c2a]/10'
+                        } ${cell.isMuted ? 'bg-[#f5f0e7] opacity-45' : 'bg-[#fffefa] hover:bg-[#f5f0e7]'}`}
+                      >
+                        <span>{cell.day}</span>
+                        {cell.dayBookings.slice(0, 2).map((b) => (
+                          <span
+                            key={b.id}
+                            className={`block w-full truncate rounded px-1 py-0.5 text-[9px] ${
+                              b.status === 'Cancelled'
+                                ? 'bg-[#f2e0d3] text-[#ad7558] line-through'
+                                : b.status === 'Rescheduled'
+                                  ? 'bg-[#e0e8e9] text-[#416068]'
+                                  : 'bg-[#dfe8dc] text-[#405b48]'
+                            }`}
+                          >
+                            {b.time} {shortProviderName(b.provider)}
+                          </span>
+                        ))}
+                      </button>
                     );
                   })}
-                  <div ref={transcriptEndRef} />
                 </div>
-              )}
-            </div>
-          </>
-        )}
-      </main>
+              </article>
 
-      {/* Bottom Dock */}
-      {isConnected && (
-        <footer className="border-t border-zinc-800 bg-zinc-950/95">
-          <div className="mx-auto flex max-w-5xl flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:px-6">
-            <div className="flex items-center gap-2">
+              {/* Appointments List */}
+              <article className="mt-5 rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
+                <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
+                      Your Appointments
+                    </h2>
+                    <span className="rounded-full bg-[#dfe8dc] px-2.5 py-0.5 font-mono text-[10px] text-[#405b48] uppercase">
+                      {upcomingCount} upcoming
+                    </span>
+                  </div>
+                  {selectedDateIso && (
+                    <span className="inline-flex items-center gap-2 rounded-full border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1 font-mono text-[11px] text-[#324a39]">
+                      <span>Showing {formatFriendlyDate(selectedDateIso)}</span>
+                      <span>·</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDateIso(null)}
+                        className="font-bold underline underline-offset-2"
+                      >
+                        Show all
+                      </button>
+                    </span>
+                  )}
+                </div>
+
+                {visibleBookings.length === 0 ? (
+                  <div className="py-8 text-center text-[13px] text-[#77796f]">
+                    {selectedDateIso
+                      ? `No appointments scheduled for ${formatFriendlyDate(selectedDateIso)}.`
+                      : 'No appointments yet. Start a voice call with Ava to book one.'}
+                  </div>
+                ) : (
+                  <div>
+                    {visibleBookings.map((b, idx) => {
+                      const isCancelled = b.status === 'Cancelled';
+                      return (
+                        <div
+                          key={b.id}
+                          className={`flex flex-wrap items-start justify-between gap-4 py-4 ${
+                            idx > 0 ? 'border-t border-[#252c2a]/10' : ''
+                          } ${isCancelled ? 'opacity-80' : ''}`}
+                        >
+                          <div className="min-w-[240px] flex-1">
+                            <b className="block font-serif text-[17px] font-semibold text-[#252c2a]">
+                              {b.provider} — {b.service}
+                            </b>
+                            <div className="mt-1 font-mono text-[11.5px] text-[#252c2a]">
+                              {formatFriendlyDate(b.date)} · {b.time} · {b.id}
+                            </div>
+                            <div className="mt-0.5 text-[12.5px] text-[#77796f]">
+                              {b.note || 'Arrive 10 mins early'}
+                            </div>
+                            <div className="mt-2">
+                              <span
+                                className={`inline-flex rounded-full px-2.5 py-0.5 font-mono text-[10px] uppercase ${
+                                  b.status === 'Cancelled'
+                                    ? 'bg-[#f2e0d3] text-[#ad7558]'
+                                    : b.status === 'Rescheduled'
+                                      ? 'bg-[#e0e8e9] text-[#416068]'
+                                      : 'bg-[#dfe8dc] text-[#405b48]'
+                                }`}
+                              >
+                                {b.status}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {!isCancelled ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleManageWithAva(b)}
+                                  className="rounded-[9px] border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 text-xs font-semibold text-[#324a39] hover:bg-[#d2e0ce]"
+                                >
+                                  Manage with Ava
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => downloadIcs(b)}
+                                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                                >
+                                  Add to Calendar (.ics)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => copyForWhatsApp(b)}
+                                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                                >
+                                  Copy for WhatsApp
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setRescheduleTarget(b)}
+                                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                                >
+                                  Reschedule
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBookings((prev) =>
+                                      prev.map((x) =>
+                                        x.id === b.id ? { ...x, status: 'Cancelled' } : x
+                                      )
+                                    );
+                                    toast(`Cancelled appointment with ${b.provider}.`);
+                                  }}
+                                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleBookAgainWithAva(b)}
+                                className="rounded-[9px] border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 text-xs font-semibold text-[#324a39] hover:bg-[#d2e0ce]"
+                              >
+                                Book Again with Ava
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </article>
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Add Booking Modal */}
+      {addModalOpen && (
+        <div
+          onClick={() => setAddModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#252c2a]/45 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-xl"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="font-serif text-[21px] font-semibold">Add New Appointment</h3>
               <button
                 type="button"
-                onClick={() => micToggle.toggle()}
-                disabled={micToggle.pending}
-                className={`inline-flex items-center gap-1.5 rounded-sm border px-3 py-2 font-mono text-xs transition-colors ${
-                  micToggle.enabled
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20'
-                    : 'border-red-500/40 bg-red-500/10 text-red-400 hover:bg-red-500/20'
-                }`}
+                aria-label="Close modal"
+                onClick={() => setAddModalOpen(false)}
+                className="rounded-[9px] border border-[#252c2a]/10 p-1.5 text-[#555e57] hover:bg-[#f5f0e7]"
               >
-                {micToggle.enabled ? (
-                  <>
-                    <Mic className="h-3.5 w-3.5" />
-                    <span>Mic On</span>
-                  </>
-                ) : (
-                  <>
-                    <MicOff className="h-3.5 w-3.5" />
-                    <span>Muted</span>
-                  </>
-                )}
+                <X className="h-4 w-4" />
               </button>
-
-              {audioDevices.length > 0 && (
-                <select
-                  aria-label="Microphone device"
-                  value={activeDeviceId}
-                  onChange={(e) => setActiveMediaDevice(e.target.value)}
-                  className="max-w-44 truncate rounded-sm border border-zinc-800 bg-zinc-900 px-2.5 py-2 font-mono text-xs text-zinc-300 focus:border-emerald-500 focus:outline-none"
-                >
-                  {audioDevices.map((device) => (
-                    <option key={device.deviceId} value={device.deviceId}>
-                      {device.label || `Mic ${device.deviceId.slice(0, 6)}`}
-                    </option>
-                  ))}
-                </select>
-              )}
             </div>
-
-            <form onSubmit={handleSend} className="flex flex-1 items-center gap-2">
-              <input
-                type="text"
-                value={chatInput}
-                onChange={(e) => setChatInput(e.target.value)}
-                placeholder="Type a message to Ava..."
-                className="flex-1 rounded-sm border border-zinc-800 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!chatInput.trim() || isSending}
-                className="inline-flex items-center gap-1.5 rounded-sm border border-zinc-700 bg-zinc-900 px-3 py-2 font-mono text-xs text-zinc-200 transition-colors hover:border-zinc-600 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Send</span>
-              </button>
-            </form>
-
-            <button
-              type="button"
-              onClick={() => end()}
-              className="inline-flex items-center justify-center gap-1.5 rounded-sm border border-red-500/40 bg-red-500/15 px-3.5 py-2 font-mono text-xs font-medium text-red-400 transition-colors hover:bg-red-500/25"
+            <form
+              className="grid gap-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const fd = new FormData(e.currentTarget);
+                const provider = String(fd.get('provider') || '').trim();
+                const service = String(fd.get('service') || '').trim();
+                const date = String(fd.get('date') || '').trim();
+                const time = String(fd.get('time') || '').trim();
+                const note = String(fd.get('note') || '').trim() || 'Arrive 10 mins early';
+                const newItem: BookingItem = {
+                  id: `APT-${4090 + bookings.length}`,
+                  provider,
+                  service,
+                  date,
+                  time,
+                  status: 'Confirmed',
+                  note,
+                };
+                setBookings((prev) => [newItem, ...prev]);
+                setAddModalOpen(false);
+                toast(`Appointment confirmed with ${provider}.`);
+              }}
             >
-              <PhoneOff className="h-3.5 w-3.5" />
-              <span>End Call</span>
-            </button>
+              <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
+                Specialist
+                <input
+                  name="provider"
+                  required
+                  defaultValue="Dr. Kavita Rao"
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
+                Visit Type
+                <input
+                  name="service"
+                  required
+                  defaultValue="General Consultation"
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
+                Date
+                <input
+                  name="date"
+                  type="date"
+                  required
+                  defaultValue="2026-12-04"
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
+                Time
+                <input
+                  name="time"
+                  required
+                  defaultValue="4:00 PM"
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
+                Visit Note
+                <input
+                  name="note"
+                  defaultValue="Arrive 10 mins early"
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
+                />
+              </label>
+              <div className="mt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAddModalOpen(false)}
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3.5 py-2 text-xs font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-[9px] bg-[#405b48] px-4 py-2 text-xs font-semibold text-[#fffdf8] hover:bg-[#324a39]"
+                >
+                  Confirm Booking
+                </button>
+              </div>
+            </form>
           </div>
-        </footer>
+        </div>
+      )}
+
+      {/* Reschedule Modal */}
+      {rescheduleTarget && (
+        <div
+          onClick={() => setRescheduleTarget(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#252c2a]/45 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-xl"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="font-serif text-[21px] font-semibold">
+                Reschedule {rescheduleTarget.provider}
+              </h3>
+              <button
+                type="button"
+                aria-label="Close modal"
+                onClick={() => setRescheduleTarget(null)}
+                className="rounded-[9px] border border-[#252c2a]/10 p-1.5 text-[#555e57] hover:bg-[#f5f0e7]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form
+              className="grid gap-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const fd = new FormData(e.currentTarget);
+                const newDate = String(fd.get('date') || '');
+                const newTime = String(fd.get('time') || '').trim();
+                setBookings((prev) =>
+                  prev.map((x) =>
+                    x.id === rescheduleTarget.id
+                      ? { ...x, date: newDate, time: newTime, status: 'Rescheduled' }
+                      : x
+                  )
+                );
+                toast(`Rescheduled ${rescheduleTarget.provider} to ${newTime}.`);
+                setRescheduleTarget(null);
+              }}
+            >
+              <div className="text-[13px] text-[#77796f]">
+                {rescheduleTarget.service} · {rescheduleTarget.id}
+              </div>
+              <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
+                New Date
+                <input
+                  name="date"
+                  type="date"
+                  required
+                  defaultValue={rescheduleTarget.date}
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
+                />
+              </label>
+              <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
+                New Time
+                <input
+                  name="time"
+                  required
+                  defaultValue={rescheduleTarget.time}
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
+                />
+              </label>
+              <div className="mt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRescheduleTarget(null)}
+                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3.5 py-2 text-xs font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-[9px] bg-[#405b48] px-4 py-2 text-xs font-semibold text-[#fffdf8] hover:bg-[#324a39]"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );
