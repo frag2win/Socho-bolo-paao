@@ -220,7 +220,9 @@ class Scheduler(Agent):
         """
         if phone and phone.strip():
             self._orchestrator.get_state(self._session_id).set_verified_caller(phone.strip())
-        elif email and email.strip() and not self._orchestrator.get_state(self._session_id).caller_id:
+        elif (
+            email and email.strip() and not self._orchestrator.get_state(self._session_id).caller_id
+        ):
             self._orchestrator.get_state(self._session_id).set_verified_caller(email.strip())
         req_ctx = self._new_context()
         self._orchestrator.update_booking_draft(

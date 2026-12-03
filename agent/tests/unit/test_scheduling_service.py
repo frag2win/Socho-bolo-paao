@@ -40,7 +40,9 @@ class _FailingGateway:
         if self._exc:
             raise self._exc
 
-    def update_event(self, event_id: str, *, start: datetime, duration: timedelta) -> dict[str, Any]:
+    def update_event(
+        self, event_id: str, *, start: datetime, duration: timedelta
+    ) -> dict[str, Any]:
         if self._exc:
             raise self._exc
         return {"id": event_id}
