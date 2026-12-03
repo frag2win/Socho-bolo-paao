@@ -98,6 +98,12 @@ def create_agent_server(
         scheduler.attach_mcp_toolset(settings.mcp)
         scheduler.bind_room(ctx.room)
         await session.start(room=ctx.room, agent=scheduler)
+        session.generate_reply(
+            instructions=(
+                "Greet the caller warmly, introduce yourself as Ava from Smile Dental Clinic, "
+                "and ask how you can help them today."
+            ),
+        )
         started = datetime.now(settings.calendar.tz)
         timer = asyncio.create_task(
             _end_after_time_limit(ctx, session, settings.livekit.max_call_seconds)
