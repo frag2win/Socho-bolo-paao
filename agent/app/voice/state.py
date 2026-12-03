@@ -30,9 +30,16 @@ class ConversationState(BaseModel):
 
     session_id: str = Field(min_length=1)
     locale: SupportedLocale = "en"
+    caller_id: str | None = None
+    is_verified: bool = False
     pending_booking: PendingBooking = Field(default_factory=PendingBooking)
     booked_event_ids: list[str] = Field(default_factory=list)
     correction_count: int = 0
+
+    def set_verified_caller(self, caller_id: str) -> None:
+        """Mark the caller as verified for booking read/modify operations."""
+        self.caller_id = caller_id.strip()
+        self.is_verified = bool(self.caller_id)
 
     def set_locale(self, locale: str) -> SupportedLocale:
         """Switch active conversation language between English ('en') and Hindi ('hi')."""

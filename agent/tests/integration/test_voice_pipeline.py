@@ -85,3 +85,64 @@ def test_production_container_wires_dev3_knowledge_and_mcp(
 
     providers = orchestrator.call_mcp_tool(unverified_ctx, tool_name="get_provider_information")
     assert providers.ok is True
+
+    # HandoffService wired from Dev 4 (Sumit)
+    handoff = orchestrator.request_handoff(
+        unverified_ctx,
+        reason="billing",
+        summary="Caller asked for an invoice copy.",
+        priority="normal",
+    )
+    assert handoff.ok is True
+    assert handoff.data is not None and handoff.data["ticket_id"].startswith("handoff-")
+
+
+def test_orchestrator_scheduling_lifecycle_with_verification(
+    test_container: ServiceContainer,
+    unverified_ctx: RequestContext,
+    verified_ctx: RequestContext,
+):
+    orchestrator = VoiceOrchestrator(test_container)
+
+    # Unverified caller cannot list bookings
+    unauth = orchestrator.list_bookings(unverified_ctx)
+    assert unauth.ok is False
+
+    # Verified caller can book, list, reschedule, and cancel
+    booked = orchestrator.book_appointment(
+        verified_ctx,
+        name="Sam",
+        date="2026-12-29",
+        time="10:00",
+        purpose="Checkup",
+        confirmed=True,
+    )
+    assert booked.ok is True
+    booking_id = booked.data["booking_id"]
+
+    listed = orchestrator.list_bookings(verified_ctx)
+    assert listed.ok is True
+    assert any(b["booking_id"] == booking_id for b in listed.data["bookings"])
+
+    rescheduled = orchestrator.route_tool(
+        verified_ctx,
+        tool_name="reschedule_appointment",
+        arguments={
+            "booking_id": booking_id,
+            "new_date": "2026-12-29",
+            "new_time": "14:00",
+            "confirmed": True,
+        },
+    )
+    assert rescheduled.ok is True
+
+    cancelled = orchestrator.route_tool(
+        verified_ctx,
+        tool_name="cancel_appointment",
+        arguments={
+            "booking_id": booking_id,
+            "reason": "Schedule conflict",
+            "confirmed": True,
+        },
+    )
+    assert cancelled.ok is True

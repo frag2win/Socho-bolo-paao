@@ -1,18 +1,17 @@
-# Ava: Voice Scheduling Agent
+# Socho Bolo Pao — AI Voice Agent for Appointment Scheduling
 
-A real-time voice agent that books appointments in Google Calendar. Talk to Ava in the browser. She works out what you need, checks the calendar, offers alternatives when a slot is taken, confirms the details, and creates the event. If you give an email, she sends you an invite.
+A real-time bilingual (English & Hindi) voice agent that books, reschedules, and cancels appointments in SQLite + Google Calendar, answers grounded business questions via RAG/MCP, and escalates to human staff via SQLite handoff tickets.
 
-Built on [LiveKit Agents](https://docs.livekit.io/agents) for real-time audio and the Google Calendar API for scheduling.
-
-**Live demo:** https://voice-agent.nitishreddy.dev
+Built on [LiveKit Agents](https://docs.livekit.io/agents) for real-time audio and a modular monolith Python backend.
 
 ## What it does
 
-- **Understands natural speech:** "Can I get a haircut next Tuesday around two?" Relative dates are worked out from today's date and the calendar's time zone, which are injected into the prompt at the start of each call.
-- **Manages the conversation:** asks one question at a time for anything missing (purpose, day, time, name). It honors spelled-out names, handles corrections, and confirms everything once before booking.
-- **Checks real availability:** reads the calendar's busy times. It rejects times in the past or outside business hours (Mon–Fri, 9 AM–5 PM) and offers the nearest open slots.
-- **Creates the event:** writes it to Google Calendar, optionally invites the caller by email, then says goodbye and hangs up.
-- **Summarizes the call:** when the call ends, an LLM writes a short summary (request, outcome, details, follow-up, call length). It is appended to the booked event's description, so whoever opens the appointment sees what was said, and it is logged for calls that didn't book.
+- **Understands natural speech & English/Hindi switching:** Uses Deepgram Nova-3 (`multi`) STT and conversation state tracking (`ConversationState`) to switch smoothly between English and Hindi.
+- **Manages multi-turn conversations & corrections:** Asks one question at a time, honors spelled-out names, invalidates stale confirmations on mid-turn corrections, and confirms once before booking, rescheduling, or cancelling.
+- **Full scheduling lifecycle with concurrency protection:** Checks real availability (SQLite + Google Calendar), prevents double-bookings via `BEGIN IMMEDIATE` transactions and `idempotency_key`, and enforces `RequestContext.is_verified` before listing, rescheduling, or cancelling bookings.
+- **Grounded Knowledge Base (RAG) & Read-Only MCP:** Answers business, service, and provider questions strictly from the validated JSON knowledge catalog with an `"I don't have that information."` fallback, and exposes `get_business_hours`, `get_service_information`, and `get_provider_information` via MCP.
+- **Human Handoff Persistence:** Escalates unresolved requests into a SQLite `handoff_requests` queue.
+- **Post-call summaries:** Summarizes each call at shutdown and attaches it to booked events.
 
 A typical call:
 
@@ -38,13 +37,13 @@ flowchart LR
     A -- list / insert events --> G[Google Calendar API]
 ```
 
-| Stage | Choice | Why |
+| Stage | Default Choice (₹0 Stack) | Why |
 |---|---|---|
-| Speech to text | AssemblyAI Universal-Streaming | Streaming and low cost ($0.0025/min) |
+| Speech to text | Deepgram Nova-3 (`multi`) | Streaming multilingual STT supporting English & Hindi switching |
 | Turn detection | LiveKit turn detector + VAD | Knows when the caller has finished, even mid-sentence pauses; supports barge-in |
-| LLM | GPT-4.1 mini | Reliable multi-turn tool calling at low latency |
-| Text to speech | Cartesia Sonic 3 | Fastest first audio in my tests (see below) |
-| Calendar | Google Calendar API v3, OAuth | Works with any Google account; a service account can't invite attendees without Workspace |
+| LLM | Groq Llama 3.3 70B (`groq/llama-3.3-70b-versatile`) | Fast multi-turn tool calling (swappable to Gemini Flash via `LLM_MODEL`) |
+| Text to speech | Deepgram Aura 2 (`deepgram/aura-2`) | Low-latency streaming TTS |
+| Calendar & Persistence | SQLite + Google Calendar API v3 (OAuth) | Atomic double-booking protection + real Google Calendar sync |
 
 All models go through LiveKit Inference, so one LiveKit API key covers the whole voice pipeline. Each model can be swapped with an environment variable (see [Configuration](#configuration)).
 
@@ -78,9 +77,16 @@ Cartesia is the default. Fish Audio's free model costs nothing and is used for d
 
 ```
 agent/
-  agent.py             Ava: prompt, tools, session setup, call time limit
-  calendar_client.py   Google Calendar: OAuth, busy times, free-slot search, event creation
-  tests/               slot-logic unit tests + conversation tests
+  app/
+    main.py            Composition root & LiveKit AgentServer entrypoint
+    contracts/         Shared Pydantic v2 models & feature Protocol interfaces
+    core/              Config, structured logging, error codes, lifecycle
+    dependencies/      ServiceContainer & prod/test provider factories
+    features/          scheduling/, knowledge/, handoff/, mcp/ (isolated modules)
+    voice/             Scheduler, VoiceOrchestrator, ConversationState, session lifecycle
+    infrastructure/    SQLite migrations, Google Calendar client, KB loader/catalog
+  tests/               unit/, contracts/, architecture/, integration/
+  calendar_client.py   Google Calendar OAuth helper & facade
   Dockerfile           image for LiveKit Cloud
 frontend/              Next.js voice UI (based on LiveKit's agent-starter-react)
   app/api/token/       issues LiveKit tokens, dispatches the agent, rate limits
@@ -101,10 +107,10 @@ frontend/              Next.js voice UI (based on LiveKit's agent-starter-react)
 ```bash
 cd agent
 cp .env.example .env.local        # fill in LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET
-uv sync
+uv sync --dev
 uv run python calendar_client.py  # opens a browser to sign in; saves token.json
-uv run python agent.py console    # talk to Ava in the terminal
-uv run python agent.py dev        # or: serve the web UI
+uv run python -m app.main console # talk to Ava in the terminal
+uv run python -m app.main dev     # or: serve the web UI
 ```
 
 ### 3. Web UI

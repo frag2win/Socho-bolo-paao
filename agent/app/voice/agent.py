@@ -14,6 +14,7 @@ from livekit.agents.beta.tools import EndCallTool
 from app.contracts.common import ToolResult
 from app.contracts.context import RequestContext
 from app.contracts.handoff import HandoffPriority
+from app.contracts.scheduling import BookingStatus
 from app.core.config import GoogleCalendarSettings, McpSettings
 from app.core.logging import get_logger
 from app.voice.orchestrator import VoiceOrchestrator
@@ -45,6 +46,7 @@ How to handle a booking:
 Other requests:
 - For general questions about services, policies, providers, or business details, call search_knowledge and answer strictly from what it returns.
 - When MCP tools are enabled, you can also call call_mcp_tool with 'get_business_hours', 'get_service_information', or 'get_provider_information'.
+- To list, reschedule, or cancel an existing booking, first verify the caller's phone/email via verify_caller, confirm the change once with the caller, then call list_bookings, reschedule_appointment, or cancel_appointment.
 - If the caller asks for a human or needs help you cannot handle, call request_handoff.
 
 If the caller changes any detail, update it and confirm again. Never make up availability or say something is booked unless book_appointment succeeded.
@@ -130,7 +132,8 @@ class Scheduler(Agent):
         return RequestContext(
             request_id=str(uuid.uuid4()),
             session_id=self._session_id,
-            verification_status="unverified",
+            caller_id=state.caller_id,
+            verification_status="verified" if state.is_verified else "unverified",
             locale=state.locale,
         )
 
@@ -216,6 +219,88 @@ class Scheduler(Agent):
             result,
             "Booking failed due to a calendar error. Apologize and suggest trying again.",
         )
+
+    @function_tool
+    async def verify_caller(self, context: RunContext, caller_id: str) -> str:
+        """Record verified caller identity (e.g. phone number or email) before viewing or modifying bookings.
+
+        Args:
+            caller_id: Verified caller phone number or email.
+        """
+        state = self._orchestrator.get_state(self._session_id)
+        state.set_verified_caller(caller_id)
+        return f"Caller verified as {state.caller_id}."
+
+    @function_tool
+    async def list_bookings(
+        self,
+        context: RunContext,
+        status: BookingStatus | None = None,
+    ) -> str:
+        """List existing appointments for the verified caller.
+
+        Args:
+            status: Optional filter ('confirmed' or 'cancelled').
+        """
+        req_ctx = self._new_context()
+        result = await asyncio.to_thread(
+            self._orchestrator.list_bookings,
+            req_ctx,
+            status=status,
+        )
+        return _spoken_message(result, "Unable to retrieve bookings right now.")
+
+    @function_tool
+    async def reschedule_appointment(
+        self,
+        context: RunContext,
+        booking_id: str,
+        new_date: str,
+        new_time: str,
+        duration_minutes: int | None = None,
+    ) -> str:
+        """Reschedule an existing confirmed appointment after explicit caller confirmation.
+
+        Args:
+            booking_id: Booking ID to reschedule.
+            new_date: New date in YYYY-MM-DD format.
+            new_time: New start time in 24-hour HH:MM format.
+            duration_minutes: Optional updated duration in minutes.
+        """
+        req_ctx = self._new_context()
+        result = await asyncio.to_thread(
+            self._orchestrator.reschedule_appointment,
+            req_ctx,
+            booking_id=booking_id,
+            new_date=new_date,
+            new_time=new_time,
+            duration_minutes=duration_minutes,
+            confirmed=True,
+        )
+        return _spoken_message(result, "Unable to reschedule that appointment right now.")
+
+    @function_tool
+    async def cancel_appointment(
+        self,
+        context: RunContext,
+        booking_id: str,
+        reason: str | None = None,
+    ) -> str:
+        """Cancel an existing appointment after explicit caller confirmation.
+
+        Args:
+            booking_id: Booking ID to cancel.
+            reason: Optional cancellation reason.
+        """
+        req_ctx = self._new_context()
+        result = await asyncio.to_thread(
+            self._orchestrator.cancel_appointment,
+            req_ctx,
+            booking_id=booking_id,
+            reason=reason,
+            confirmed=True,
+        )
+        return _spoken_message(result, "Unable to cancel that appointment right now.")
 
     @function_tool
     async def set_language(self, context: RunContext, language: str) -> str:

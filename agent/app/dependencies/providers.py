@@ -5,7 +5,8 @@ from __future__ import annotations
 from app.core.config import Settings
 from app.core.lifecycle import LifecycleManager
 from app.dependencies.container import ServiceContainer
-from app.features.handoff import MockHandoffService, UnconfiguredHandoffService
+from app.features.handoff import MockHandoffService, SQLiteHandoffService
+from app.features.handoff.repository import SQLiteHandoffRepository
 from app.features.knowledge import MockKnowledgeService, build_knowledge_service
 from app.features.mcp import MockMcpAdapter, build_mcp_adapter
 from app.features.scheduling import (
@@ -37,6 +38,10 @@ def build_production_container(
     scheduling_repo = SQLiteSchedulingRepository(db)
     scheduling_repo.initialize()
 
+    handoff_repo = SQLiteHandoffRepository(db)
+    handoff_repo.initialize()
+    handoff_service = SQLiteHandoffService(handoff_repo)
+
     gateway = calendar_gateway or GoogleCalendarGateway(GoogleCalendarClient(settings.calendar))
     scheduling_service = DefaultSchedulingService(
         calendar=gateway,
@@ -50,7 +55,7 @@ def build_production_container(
     return ServiceContainer(
         scheduling=scheduling_service,
         knowledge=build_knowledge_service(),
-        handoff=UnconfiguredHandoffService(),
+        handoff=handoff_service,
         mcp=build_mcp_adapter(enabled=settings.mcp.enabled),
     )
 

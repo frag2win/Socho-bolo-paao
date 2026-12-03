@@ -11,7 +11,14 @@ from app.contracts.context import RequestContext
 from app.contracts.handoff import HandoffPriority, HandoffRequest
 from app.contracts.knowledge import KnowledgeQueryRequest
 from app.contracts.mcp import McpToolCallRequest
-from app.contracts.scheduling import BookAppointmentRequest, CheckAvailabilityRequest
+from app.contracts.scheduling import (
+    BookAppointmentRequest,
+    BookingStatus,
+    CancelAppointmentRequest,
+    CheckAvailabilityRequest,
+    ListBookingsRequest,
+    RescheduleAppointmentRequest,
+)
 from app.core.errors import ErrorCode
 from app.core.logging import get_logger
 from app.dependencies.container import ServiceContainer
@@ -158,6 +165,82 @@ class VoiceOrchestrator:
             )
         return self._services.scheduling.attach_call_summary(ctx, event_id, summary)
 
+    def list_bookings(
+        self,
+        ctx: RequestContext,
+        *,
+        status: BookingStatus | None = None,
+    ) -> ToolResult:
+        if self._services.scheduling is None:
+            return ToolResult.failure(
+                ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE,
+                "Appointment scheduling is currently unavailable.",
+                retryable=True,
+            )
+        try:
+            req = ListBookingsRequest(status=status)
+        except PydanticValidationError:
+            return ToolResult.failure(ErrorCode.VALIDATION_ERROR, "Invalid booking filter.")
+        return self._services.scheduling.list_bookings(ctx, req)
+
+    def reschedule_appointment(
+        self,
+        ctx: RequestContext,
+        *,
+        booking_id: str,
+        new_date: str,
+        new_time: str,
+        duration_minutes: int | None = None,
+        confirmed: bool = False,
+    ) -> ToolResult:
+        if self._services.scheduling is None:
+            return ToolResult.failure(
+                ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE,
+                "Appointment scheduling is currently unavailable.",
+                retryable=True,
+            )
+        try:
+            req = RescheduleAppointmentRequest(
+                booking_id=booking_id,
+                new_date=new_date,
+                new_time=new_time,
+                duration_minutes=duration_minutes,
+                confirmed=confirmed,
+            )
+        except PydanticValidationError:
+            return ToolResult.failure(
+                ErrorCode.VALIDATION_ERROR,
+                "Invalid reschedule details. Provide booking ID, YYYY-MM-DD date, and HH:MM time.",
+            )
+        return self._services.scheduling.reschedule_appointment(ctx, req)
+
+    def cancel_appointment(
+        self,
+        ctx: RequestContext,
+        *,
+        booking_id: str,
+        reason: str | None = None,
+        confirmed: bool = False,
+    ) -> ToolResult:
+        if self._services.scheduling is None:
+            return ToolResult.failure(
+                ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE,
+                "Appointment scheduling is currently unavailable.",
+                retryable=True,
+            )
+        try:
+            req = CancelAppointmentRequest(
+                booking_id=booking_id,
+                reason=reason,
+                confirmed=confirmed,
+            )
+        except PydanticValidationError:
+            return ToolResult.failure(
+                ErrorCode.VALIDATION_ERROR,
+                "Invalid cancellation details provided.",
+            )
+        return self._services.scheduling.cancel_appointment(ctx, req)
+
     def search_knowledge(
         self,
         ctx: RequestContext,
@@ -252,6 +335,24 @@ class VoiceOrchestrator:
                 ctx,
                 event_id=str(args.get("event_id", "")),
                 summary=str(args.get("summary", "")),
+            )
+        if tool_name == "list_bookings":
+            return self.list_bookings(ctx, status=args.get("status"))
+        if tool_name == "reschedule_appointment":
+            return self.reschedule_appointment(
+                ctx,
+                booking_id=str(args.get("booking_id", "")),
+                new_date=str(args.get("new_date", "")),
+                new_time=str(args.get("new_time", "")),
+                duration_minutes=args.get("duration_minutes"),
+                confirmed=bool(args.get("confirmed", False)),
+            )
+        if tool_name == "cancel_appointment":
+            return self.cancel_appointment(
+                ctx,
+                booking_id=str(args.get("booking_id", "")),
+                reason=args.get("reason"),
+                confirmed=bool(args.get("confirmed", False)),
             )
         if tool_name == "search_knowledge":
             return self.search_knowledge(
