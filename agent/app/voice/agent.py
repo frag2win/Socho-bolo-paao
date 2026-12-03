@@ -43,7 +43,8 @@ How to handle a booking:
    When the caller says they're done, call end_call to say goodbye and hang up.
 
 Other requests:
-- For questions about services, policies, providers, or business details, call search_knowledge and answer strictly from what it returns.
+- For general questions about services, policies, providers, or business details, call search_knowledge and answer strictly from what it returns.
+- When MCP tools are enabled, you can also call call_mcp_tool with 'get_business_hours', 'get_service_information', or 'get_provider_information'.
 - If the caller asks for a human or needs help you cannot handle, call request_handoff.
 
 If the caller changes any detail, update it and confirm again. Never make up availability or say something is booked unless book_appointment succeeded.

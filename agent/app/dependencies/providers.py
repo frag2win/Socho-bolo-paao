@@ -6,8 +6,8 @@ from app.core.config import Settings
 from app.core.lifecycle import LifecycleManager
 from app.dependencies.container import ServiceContainer
 from app.features.handoff import MockHandoffService, UnconfiguredHandoffService
-from app.features.knowledge import MockKnowledgeService, UnconfiguredKnowledgeService
-from app.features.mcp import MockMcpAdapter, UnconfiguredMcpAdapter
+from app.features.knowledge import MockKnowledgeService, build_knowledge_service
+from app.features.mcp import MockMcpAdapter, build_mcp_adapter
 from app.features.scheduling import (
     DefaultSchedulingService,
     InMemoryCalendarGateway,
@@ -49,9 +49,9 @@ def build_production_container(
 
     return ServiceContainer(
         scheduling=scheduling_service,
-        knowledge=UnconfiguredKnowledgeService(),
+        knowledge=build_knowledge_service(),
         handoff=UnconfiguredHandoffService(),
-        mcp=UnconfiguredMcpAdapter(),
+        mcp=build_mcp_adapter(enabled=settings.mcp.enabled),
     )
 
 
