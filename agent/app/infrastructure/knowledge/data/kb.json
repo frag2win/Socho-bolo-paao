@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "business": {
+    "name": "Smile Dental Clinic",
+    "timezone": "Asia/Kolkata",
+    "phone": "+91-98765-43210",
+    "address": "2nd Floor, Lakeview Plaza, MG Road, Bengaluru 560001",
+    "description": "A family dental practice offering preventive, restorative, and cosmetic dentistry."
+  },
+  "hours": [
+    { "day": "monday", "open": "09:00", "close": "18:00" },
+    { "day": "tuesday", "open": "09:00", "close": "18:00" },
+    { "day": "wednesday", "open": "09:00", "close": "18:00" },
+    { "day": "thursday", "open": "09:00", "close": "18:00" },
+    { "day": "friday", "open": "09:00", "close": "18:00" },
+    { "day": "saturday", "open": "10:00", "close": "14:00" },
+    { "day": "sunday", "closed": true }
+  ],
+  "services": [
+    {
+      "id": "dental-checkup",
+      "name": "Dental Checkup",
+      "aliases": ["checkup", "check up", "consultation", "examination"],
+      "description": "a routine examination of your teeth and gums with a written treatment plan",
+      "duration_minutes": 30,
+      "price": 500,
+      "currency": "INR",
+      "provider_ids": ["dr-sharma"]
+    },
+    {
+      "id": "teeth-cleaning",
+      "name": "Teeth Cleaning",
+      "aliases": ["cleaning", "scaling", "polishing"],
+      "description": "professional scaling and polishing to remove plaque and tartar",
+      "duration_minutes": 45,
+      "price": 1500,
+      "currency": "INR",
+      "provider_ids": ["dr-sharma", "ms-rao"]
+    },
+    {
+      "id": "tooth-filling",
+      "name": "Tooth Filling",
+      "aliases": ["filling", "cavity", "cavity filling"],
+      "description": "a composite filling to restore a decayed or chipped tooth",
+      "duration_minutes": 40,
+      "price": 2000,
+      "currency": "INR",
+      "provider_ids": ["dr-sharma"]
+    },
+    {
+      "id": "teeth-whitening",
+      "name": "Teeth Whitening",
+      "aliases": ["whitening", "bleaching", "cosmetic whitening"],
+      "description": "in-clinic whitening treatment for a brighter smile",
+      "duration_minutes": 60,
+      "price": 6000,
+      "currency": "INR",
+      "provider_ids": ["dr-sharma"]
+    }
+  ],
+  "providers": [
+    {
+      "id": "dr-sharma",
+      "name": "Dr. Anil Sharma",
+      "role": "Dentist",
+      "specialties": ["general dentistry", "restorative dentistry", "cosmetic dentistry"],
+      "service_ids": ["dental-checkup", "teeth-cleaning", "tooth-filling", "teeth-whitening"],
+      "bio": "Dr. Sharma has over fifteen years of experience treating families in Bengaluru."
+    },
+    {
+      "id": "ms-rao",
+      "name": "Priya Rao",
+      "role": "Dental Hygienist",
+      "specialties": ["dental hygiene", "preventive care"],
+      "service_ids": ["teeth-cleaning"],
+      "bio": "Priya focuses on gentle, preventive care and patient education."
+    }
+  ],
+  "policies": [
+    {
+      "id": "cancellation",
+      "title": "Cancellation policy",
+      "content": "Please cancel or reschedule at least 24 hours before your appointment so we can offer the slot to another patient. Late cancellations may be charged fifty percent of the service fee."
+    },
+    {
+      "id": "late-arrival",
+      "title": "Late arrival policy",
+      "content": "If you arrive more than fifteen minutes late, we may need to shorten or reschedule your appointment to avoid delaying other patients."
+    },
+    {
+      "id": "payment",
+      "title": "Payment policy",
+      "content": "We accept cash, UPI, and all major credit and debit cards. Payment is collected at the end of your visit."
+    }
+  ],
+  "faqs": [
+    {
+      "id": "parking",
+      "question": "Is parking available?",
+      "answer": "Yes, free parking is available in the Lakeview Plaza basement for up to two hours.",
+      "category": "general",
+      "aliases": ["car park", "parking lot", "where to park"]
+    },
+    {
+      "id": "insurance",
+      "question": "Do you accept dental insurance?",
+      "answer": "We accept most major dental insurance plans. Please bring your insurance card and we will verify coverage before treatment.",
+      "category": "billing",
+      "aliases": ["mediclaim", "coverage", "cashless"]
+    },
+    {
+      "id": "first-visit",
+      "question": "What should I bring to my first visit?",
+      "answer": "Please bring a photo ID, your insurance card if you have one, and a list of any medicines you are taking. Arrive ten minutes early to complete the registration form.",
+      "category": "general",
+      "aliases": ["new patient", "first appointment", "registration"]
+    },
+    {
+      "id": "children",
+      "question": "Do you treat children?",
+      "answer": "Yes, we treat children from the age of three. A parent or guardian must accompany anyone under eighteen.",
+      "category": "general",
+      "aliases": ["kids", "child", "pediatric"]
+    },
+    {
+      "id": "emergency",
+      "question": "Do you handle dental emergencies?",
+      "answer": "Yes, we keep same-day slots for dental emergencies such as severe toothache or a broken tooth. Call us as early as possible so we can fit you in.",
+      "category": "general",
+      "aliases": ["emergency", "urgent", "toothache", "broken tooth"]
+    }
+  ]
+}

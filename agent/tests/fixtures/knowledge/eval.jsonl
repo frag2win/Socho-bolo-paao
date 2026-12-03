@@ -1,0 +1,36 @@
+{"query": "what are your hours on sunday", "expected_chunk_id": "hours:sunday"}
+{"query": "when are you open on saturday", "expected_chunk_id": "hours:saturday"}
+{"query": "what are your opening hours", "expected_chunk_id": "hours:all"}
+{"query": "what are your business hours", "expected_chunk_id": "hours:all"}
+{"query": "when are you open", "expected_chunk_id": "hours:all"}
+{"query": "what time do you close on monday", "expected_chunk_id": "hours:monday"}
+{"query": "are you closed on sunday", "expected_chunk_id": "hours:sunday"}
+{"query": "how much is a dental checkup", "expected_chunk_id": "service:dental-checkup"}
+{"query": "do you have parking", "expected_chunk_id": "faq:parking"}
+{"query": "is parking available", "expected_chunk_id": "faq:parking"}
+{"query": "do you take insurance", "expected_chunk_id": "faq:insurance"}
+{"query": "who is dr sharma", "expected_chunk_id": "provider:dr-sharma"}
+{"query": "do you treat children", "expected_chunk_id": "faq:children"}
+{"query": "what is your cancellation policy", "expected_chunk_id": "policy:cancellation"}
+{"query": "how much does teeth whitening cost", "expected_chunk_id": "service:teeth-whitening"}
+{"query": "can i pay by card", "expected_chunk_id": "policy:payment"}
+{"query": "what should i bring for my first visit", "expected_chunk_id": "faq:first-visit"}
+{"query": "do you handle dental emergencies", "expected_chunk_id": "faq:emergency"}
+{"query": "tell me about teeth cleaning", "expected_chunk_id": "service:teeth-cleaning"}
+{"query": "where are you located", "expected_chunk_id": "business:general"}
+{"query": "what is the phone number", "expected_chunk_id": "business:general"}
+{"query": "do you offer tooth filling", "expected_chunk_id": "service:tooth-filling"}
+{"query": "who does cleaning", "expected_chunk_id": "provider:ms-rao"}
+{"query": "is priya rao available", "expected_chunk_id": "provider:ms-rao"}
+{"query": "what services do you offer", "expected_chunk_id": "services:all"}
+{"query": "which doctors work here", "expected_chunk_id": "providers:all"}
+{"query": "what is your payment policy", "expected_chunk_id": "policy:payment"}
+{"query": "how long is a cleaning", "expected_chunk_id": "service:teeth-cleaning"}
+{"query": "what is your address", "expected_chunk_id": "business:general"}
+{"query": "do you treat unicorns", "expected_chunk_id": null}
+{"query": "what is the wifi password", "expected_chunk_id": null}
+{"query": "do you do root canal", "expected_chunk_id": null}
+{"query": "can i buy a laptop", "expected_chunk_id": null}
+{"query": "do you fix cars", "expected_chunk_id": null}
+{"query": "what is the capital of france", "expected_chunk_id": null}
+{"query": "do you have implants", "expected_chunk_id": null}
