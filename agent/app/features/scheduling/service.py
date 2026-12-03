@@ -306,7 +306,17 @@ class DefaultSchedulingService:
             )
         assert ctx.caller_id is not None
         bookings = self._repository.list_bookings_for_caller(ctx.caller_id, status=request.status)
-        return ToolResult.success({"bookings": bookings, "count": len(bookings)})
+        if not bookings:
+            message = "You have no appointments on file."
+        else:
+            parts = [
+                f"{b['purpose']} ({b['booking_id']}) on {format_slot(datetime.fromisoformat(b['start_at']))} [{b['status']}]"
+                for b in bookings
+            ]
+            message = "Your appointments: " + "; ".join(parts) + "."
+        return ToolResult.success(
+            {"bookings": bookings, "count": len(bookings), "message": message}
+        )
 
     def reschedule_appointment(
         self,

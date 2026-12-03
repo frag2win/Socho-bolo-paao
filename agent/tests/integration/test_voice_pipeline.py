@@ -123,6 +123,15 @@ def test_orchestrator_scheduling_lifecycle_with_verification(
     listed = orchestrator.list_bookings(verified_ctx)
     assert listed.ok is True
     assert any(b["booking_id"] == booking_id for b in listed.data["bookings"])
+    assert booking_id in listed.data["message"]
+
+    # Scheduler._new_context() reflects verified caller state
+    scheduler = Scheduler(orchestrator=orchestrator, session_id="sched-ctx-sess")
+    assert scheduler._new_context().is_verified is False
+    orchestrator.get_state("sched-ctx-sess").set_verified_caller("+15550199")
+    sched_ctx = scheduler._new_context()
+    assert sched_ctx.is_verified is True
+    assert sched_ctx.caller_id == "+15550199"
 
     rescheduled = orchestrator.route_tool(
         verified_ctx,

@@ -90,7 +90,9 @@ class MockSchedulingService:
             return ToolResult.failure(self.fail_with, "Mock list failure.")
         if not ctx.is_verified:
             return ToolResult.failure(ErrorCode.AUTHENTICATION_REQUIRED, "Verification required.")
-        return ToolResult.success({"bookings": [], "count": 0})
+        return ToolResult.success(
+            {"bookings": [], "count": 0, "message": "You have no appointments on file."}
+        )
 
     def reschedule_appointment(
         self, ctx: RequestContext, request: RescheduleAppointmentRequest
