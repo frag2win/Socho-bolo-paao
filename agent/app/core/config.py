@@ -1,0 +1,180 @@
+"""Centralized, typed configuration using Pydantic v2."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from dotenv import load_dotenv
+from pydantic import BaseModel, Field, SecretStr, field_validator
+
+from app.core.exceptions import ConfigurationError
+
+Environment = Literal["development", "test", "production"]
+
+
+class AppSettings(BaseModel):
+    """Application-level settings."""
+
+    env: Environment = "development"
+    service_name: str = "socho-bolo-pao-agent"
+    log_level: str = "INFO"
+
+
+class LiveKitSettings(BaseModel):
+    """LiveKit connection and agent dispatch settings."""
+
+    url: str = ""
+    api_key: SecretStr = SecretStr("")
+    api_secret: SecretStr = SecretStr("")
+    agent_name: str = "scheduler"
+    max_call_seconds: int = Field(default=300, ge=30, le=3600)
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(
+            self.url and self.api_key.get_secret_value() and self.api_secret.get_secret_value()
+        )
+
+
+class VoiceProviderSettings(BaseModel):
+    """LiveKit Inference STT / LLM / TTS model settings."""
+
+    stt_model: str = "assemblyai/universal-streaming"
+    llm_model: str = "openai/gpt-4.1-mini"
+    tts_model: str = "cartesia/sonic-3"
+    tts_voice: str = "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"
+
+
+class GoogleCalendarSettings(BaseModel):
+    """Google Calendar integration settings."""
+
+    timezone: str = "America/New_York"
+    calendar_id: str = "primary"
+    credentials_file: Path = Path("credentials.json")
+    token_file: Path = Path("token.json")
+    token_json: SecretStr = SecretStr("")
+    open_hour: int = Field(default=9, ge=0, le=23)
+    close_hour: int = Field(default=17, ge=1, le=24)
+    slot_minutes: int = Field(default=30, ge=5, le=240)
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Invalid IANA timezone: {value}") from exc
+        return value
+
+    @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.timezone)
+
+
+class DatabaseSettings(BaseModel):
+    """Persistence settings for single-instance SQLite storage."""
+
+    sqlite_path: Path = Path("data/socho_bolo_pao.db")
+    busy_timeout_ms: int = Field(default=5000, ge=100, le=60000)
+
+
+class McpSettings(BaseModel):
+    """Optional MCP integration settings."""
+
+    enabled: bool = False
+    server_url: str = ""
+    timeout_seconds: float = Field(default=10.0, gt=0.0, le=120.0)
+
+
+class ObservabilitySettings(BaseModel):
+    """Logging and correlation settings."""
+
+    structured_logs: bool = True
+    redact_sensitive: bool = True
+
+
+class Settings(BaseModel):
+    """Root settings object composed of logical configuration sections."""
+
+    app: AppSettings = Field(default_factory=AppSettings)
+    livekit: LiveKitSettings = Field(default_factory=LiveKitSettings)
+    voice: VoiceProviderSettings = Field(default_factory=VoiceProviderSettings)
+    calendar: GoogleCalendarSettings = Field(default_factory=GoogleCalendarSettings)
+    database: DatabaseSettings = Field(default_factory=DatabaseSettings)
+    mcp: McpSettings = Field(default_factory=McpSettings)
+    observability: ObservabilitySettings = Field(default_factory=ObservabilitySettings)
+
+    @classmethod
+    def from_env(cls, env_file: str | Path | None = ".env.local") -> Settings:
+        """Load configuration from environment variables (and optional dotenv file)."""
+        if env_file is not None and Path(env_file).exists():
+            load_dotenv(env_file, override=False)
+
+        env_raw = os.getenv("APP_ENV", "development").lower()
+        if env_raw not in ("development", "test", "production"):
+            env_raw = "development"
+
+        return cls(
+            app=AppSettings(
+                env=env_raw,  # type: ignore[arg-type]
+                service_name=os.getenv("SERVICE_NAME", "socho-bolo-pao-agent"),
+                log_level=os.getenv("LOG_LEVEL", "INFO"),
+            ),
+            livekit=LiveKitSettings(
+                url=os.getenv("LIVEKIT_URL", ""),
+                api_key=SecretStr(os.getenv("LIVEKIT_API_KEY", "")),
+                api_secret=SecretStr(os.getenv("LIVEKIT_API_SECRET", "")),
+                agent_name=os.getenv("AGENT_NAME", "scheduler"),
+                max_call_seconds=int(os.getenv("MAX_CALL_SECONDS", "300")),
+            ),
+            voice=VoiceProviderSettings(
+                stt_model=os.getenv("STT_MODEL", "assemblyai/universal-streaming"),
+                llm_model=os.getenv("LLM_MODEL", "openai/gpt-4.1-mini"),
+                tts_model=os.getenv("TTS_MODEL", "cartesia/sonic-3"),
+                tts_voice=os.getenv("TTS_VOICE", "9626c31c-bec5-4cca-baa8-f8ba9e84c8bc"),
+            ),
+            calendar=GoogleCalendarSettings(
+                timezone=os.getenv("TIMEZONE", "America/New_York"),
+                calendar_id=os.getenv("CALENDAR_ID", "primary"),
+                credentials_file=Path(os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")),
+                token_file=Path(os.getenv("GOOGLE_TOKEN_FILE", "token.json")),
+                token_json=SecretStr(os.getenv("GOOGLE_TOKEN_JSON", "")),
+                open_hour=int(os.getenv("BUSINESS_OPEN_HOUR", "9")),
+                close_hour=int(os.getenv("BUSINESS_CLOSE_HOUR", "17")),
+                slot_minutes=int(os.getenv("SLOT_MINUTES", "30")),
+            ),
+            database=DatabaseSettings(
+                sqlite_path=Path(os.getenv("DATABASE_PATH", "data/socho_bolo_pao.db")),
+                busy_timeout_ms=int(os.getenv("DATABASE_BUSY_TIMEOUT_MS", "5000")),
+            ),
+            mcp=McpSettings(
+                enabled=os.getenv("MCP_ENABLED", "false").lower() in ("1", "true", "yes"),
+                server_url=os.getenv("MCP_SERVER_URL", ""),
+                timeout_seconds=float(os.getenv("MCP_TIMEOUT_SECONDS", "10.0")),
+            ),
+            observability=ObservabilitySettings(
+                structured_logs=os.getenv("STRUCTURED_LOGS", "true").lower()
+                in ("1", "true", "yes"),
+                redact_sensitive=os.getenv("REDACT_SENSITIVE_LOGS", "true").lower()
+                in ("1", "true", "yes"),
+            ),
+        )
+
+    def validate_production_secrets(self) -> None:
+        """Ensure required secrets are present when running in production."""
+        if self.app.env != "production":
+            return
+        missing: list[str] = []
+        if not self.livekit.url:
+            missing.append("LIVEKIT_URL")
+        if not self.livekit.api_key.get_secret_value():
+            missing.append("LIVEKIT_API_KEY")
+        if not self.livekit.api_secret.get_secret_value():
+            missing.append("LIVEKIT_API_SECRET")
+        if missing:
+            raise ConfigurationError(
+                f"Missing required production configuration: {', '.join(missing)}"
+            )

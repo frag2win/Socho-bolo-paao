@@ -7,6 +7,7 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev
 
 COPY agent.py calendar_client.py ./
+COPY app ./app
 
 RUN useradd --create-home appuser && chown -R appuser /app
 USER appuser

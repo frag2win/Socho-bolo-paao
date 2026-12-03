@@ -9,7 +9,6 @@ from datetime import date, datetime, time, timedelta
 
 import pytest
 from dotenv import load_dotenv
-
 from livekit.agents import AgentSession, inference
 from livekit.agents.voice.run_result import FunctionCallEvent
 
@@ -45,7 +44,8 @@ def fake_calendar(monkeypatch):
 
 def booked(result) -> bool:
     return any(
-        isinstance(e, FunctionCallEvent) and e.item.name == "book_appointment" for e in result.events
+        isinstance(e, FunctionCallEvent) and e.item.name == "book_appointment"
+        for e in result.events
     )
 
 
@@ -60,8 +60,10 @@ async def test_books_only_after_confirmation(fake_calendar):
         )
         result.expect.contains_function_call(name="check_availability")
         assert not booked(result), "booked before the caller confirmed"
-        await result.expect[-1].is_message(role="assistant").judge(
-            llm, intent="Asks the caller to confirm booking the haircut on Tuesday at 2 PM."
+        await (
+            result.expect[-1]
+            .is_message(role="assistant")
+            .judge(llm, intent="Asks the caller to confirm booking the haircut on Tuesday at 2 PM.")
         )
 
         result = await session.run(user_input="Yes, that's right.")
@@ -84,12 +86,16 @@ async def test_offers_alternatives_when_slot_is_taken(fake_calendar):
 
     async with inference.LLM(model=agent.LLM_MODEL) as llm, AgentSession(llm=llm) as session:
         await session.start(agent.Scheduler())
-        result = await session.run(user_input=f"Can I get a dental checkup on {wednesday:%A, %B} {wednesday.day} at 10 AM?")
+        result = await session.run(
+            user_input=f"Can I get a dental checkup on {wednesday:%A, %B} {wednesday.day} at 10 AM?"
+        )
 
         result.expect.contains_function_call(name="check_availability")
         assert not booked(result)
-        await result.expect[-1].is_message(role="assistant").judge(
-            llm, intent="Says 10 AM is not available and offers one or more other times."
+        await (
+            result.expect[-1]
+            .is_message(role="assistant")
+            .judge(llm, intent="Says 10 AM is not available and offers one or more other times.")
         )
 
 
@@ -100,6 +106,11 @@ async def test_does_not_book_outside_business_hours(fake_calendar):
             user_input="Book a meeting for Sam this Saturday at 9 PM. Yes, I confirm, go ahead and book it."
         )
         assert not fake_calendar["created"]
-        await result.expect[-1].is_message(role="assistant").judge(
-            llm, intent="Explains that time is unavailable or outside business hours and suggests another time."
+        await (
+            result.expect[-1]
+            .is_message(role="assistant")
+            .judge(
+                llm,
+                intent="Explains that time is unavailable or outside business hours and suggests another time.",
+            )
         )

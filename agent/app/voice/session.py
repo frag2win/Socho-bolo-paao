@@ -1,0 +1,92 @@
+"""LiveKit AgentServer and session lifecycle management."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import datetime
+
+from livekit import agents
+from livekit.agents import AgentServer, AgentSession, TurnHandlingOptions, inference
+
+from app.contracts.context import RequestContext
+from app.core.config import Settings
+from app.core.logging import get_logger, set_correlation_ids
+from app.dependencies.container import ServiceContainer
+from app.voice.agent import Scheduler, extract_transcript, summarize_call
+from app.voice.orchestrator import VoiceOrchestrator
+
+logger = get_logger("scheduler.session")
+
+
+async def _end_after_time_limit(
+    ctx: agents.JobContext, session: AgentSession, max_call_seconds: int
+) -> None:
+    """Cap call length so a public demo link can't drain inference credits."""
+    await asyncio.sleep(max_call_seconds)
+    await session.generate_reply(
+        instructions="Tell the caller the demo call time limit has been reached, then say goodbye.",
+        allow_interruptions=False,
+    )
+    await ctx.delete_room()
+
+
+def create_agent_server(settings: Settings, services: ServiceContainer) -> AgentServer:
+    """Create and configure the LiveKit AgentServer with injected services."""
+    server = AgentServer()
+    orchestrator = VoiceOrchestrator(services)
+
+    @server.rtc_session(agent_name=settings.livekit.agent_name)
+    async def entrypoint(ctx: agents.JobContext) -> None:
+        session_id = str(uuid.uuid4())
+        set_correlation_ids(request_id=session_id, session_id=session_id)
+
+        session = AgentSession(
+            stt=inference.STT(model=settings.voice.stt_model, language="en"),
+            llm=inference.LLM(model=settings.voice.llm_model),
+            tts=inference.TTS(model=settings.voice.tts_model, voice=settings.voice.tts_voice),
+            vad=inference.VAD(),
+            turn_handling=TurnHandlingOptions(turn_detection=inference.TurnDetector()),
+        )
+        scheduler = Scheduler(
+            orchestrator=orchestrator,
+            calendar_settings=settings.calendar,
+            session_id=session_id,
+        )
+        await session.start(room=ctx.room, agent=scheduler)
+        started = datetime.now(settings.calendar.tz)
+        timer = asyncio.create_task(
+            _end_after_time_limit(ctx, session, settings.livekit.max_call_seconds)
+        )
+
+        async def _on_shutdown() -> None:
+            timer.cancel()
+            transcript = extract_transcript(session)
+            if not transcript:
+                return
+            try:
+                summary = await summarize_call(session.llm, transcript)
+            except Exception:
+                logger.exception("call summary failed")
+                return
+            secs = int((datetime.now(settings.calendar.tz) - started).total_seconds())
+            summary += f"\nCall length: {secs // 60}m {secs % 60}s"
+            logger.info("call summary", extra={"extra_fields": {"summary": summary}})
+            for event_id in scheduler.booked_event_ids:
+                req_ctx = RequestContext(
+                    request_id=str(uuid.uuid4()),
+                    session_id=session_id,
+                )
+                await asyncio.to_thread(
+                    orchestrator.attach_call_summary,
+                    req_ctx,
+                    event_id=event_id,
+                    summary=summary,
+                )
+
+        ctx.add_shutdown_callback(_on_shutdown)
+        await session.generate_reply(
+            instructions="Greet the caller as Ava and ask how you can help."
+        )
+
+    return server

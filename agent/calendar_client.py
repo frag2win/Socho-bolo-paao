@@ -1,103 +1,62 @@
-"""Thin Google Calendar wrapper: OAuth, busy-time lookup, free-slot search, event creation.
+"""Backward-compatible Google Calendar facade over app.features.scheduling and app.infrastructure.calendar.
 
 Run `uv run python calendar_client.py` once to sign in; it saves token.json.
 """
 
-import json
+from __future__ import annotations
+
 import os
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
+from app.core.config import GoogleCalendarSettings
+from app.features.scheduling.schemas import business_window as _business_window
+from app.features.scheduling.schemas import free_slots as _free_slots
+from app.infrastructure.calendar.google_calendar import SCOPES, GoogleCalendarClient
 
-SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
 HERE = Path(__file__).parent
 TOKEN_FILE = HERE / "token.json"
 CREDENTIALS_FILE = HERE / "credentials.json"
 
 TZ = ZoneInfo(os.getenv("TIMEZONE", "America/New_York"))
 CALENDAR_ID = os.getenv("CALENDAR_ID", "primary")
-OPEN_HOUR, CLOSE_HOUR = 9, 17  # business hours, Mon-Fri
+OPEN_HOUR, CLOSE_HOUR = 9, 17
 SLOT_STEP = timedelta(minutes=30)
 
-
-_cached: Credentials | None = None
-
-
-def _credentials() -> Credentials:
-    global _cached
-    if _cached and _cached.valid:
-        return _cached
-    # In the cloud the token comes from a secret; refreshes stay in memory.
-    if token_json := os.getenv("GOOGLE_TOKEN_JSON"):
-        _cached = _cached or Credentials.from_authorized_user_info(json.loads(token_json), SCOPES)
-        _cached.refresh(Request())
-        return _cached
-
-    creds = None
-    if TOKEN_FILE.exists():
-        creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), SCOPES)
-    if creds and creds.valid:
-        return creds
-    if creds and creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-    else:
-        flow = InstalledAppFlow.from_client_secrets_file(str(CREDENTIALS_FILE), SCOPES)
-        creds = flow.run_local_server(port=0)
-    TOKEN_FILE.write_text(creds.to_json())
-    _cached = creds
-    return creds
+_default_client: GoogleCalendarClient | None = None
 
 
-def _service():
-    # googleapiclient services aren't thread-safe; build one per call.
-    return build("calendar", "v3", credentials=_credentials(), cache_discovery=False)
+def _get_client() -> GoogleCalendarClient:
+    global _default_client
+    if _default_client is None:
+        _default_client = GoogleCalendarClient(
+            GoogleCalendarSettings(
+                timezone=TZ.key,
+                calendar_id=CALENDAR_ID,
+                credentials_file=CREDENTIALS_FILE,
+                token_file=TOKEN_FILE,
+                open_hour=OPEN_HOUR,
+                close_hour=CLOSE_HOUR,
+                slot_minutes=int(SLOT_STEP.total_seconds() // 60),
+            )
+        )
+    return _default_client
+
+
+def _credentials():
+    return _get_client().get_credentials()
 
 
 def business_window(day: date) -> tuple[datetime, datetime] | None:
     """Opening and closing time for a day, or None if closed (weekends)."""
-    if day.weekday() >= 5:
-        return None
-    return (
-        datetime.combine(day, time(OPEN_HOUR), TZ),
-        datetime.combine(day, time(CLOSE_HOUR), TZ),
-    )
+    return _business_window(day, tz=TZ, open_hour=OPEN_HOUR, close_hour=CLOSE_HOUR)
 
 
 def busy_intervals(start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
     """Busy (non-transparent) event intervals overlapping [start, end)."""
-    items = (
-        _service()
-        .events()
-        .list(
-            calendarId=CALENDAR_ID,
-            timeMin=start.isoformat(),
-            timeMax=end.isoformat(),
-            singleEvents=True,
-            orderBy="startTime",
-        )
-        .execute()
-        .get("items", [])
-    )
-    busy = []
-    for ev in items:
-        if ev.get("transparency") == "transparent" or ev.get("status") == "cancelled":
-            continue
-        s, e = ev["start"], ev["end"]
-        if "dateTime" in s:
-            busy.append((datetime.fromisoformat(s["dateTime"]), datetime.fromisoformat(e["dateTime"])))
-        else:  # all-day event blocks the whole day
-            busy.append(
-                (
-                    datetime.combine(date.fromisoformat(s["date"]), time(0), TZ),
-                    datetime.combine(date.fromisoformat(e["date"]), time(0), TZ),
-                )
-            )
-    return busy
+    return _get_client().busy_intervals(start, end)
 
 
 def free_slots(
@@ -108,13 +67,14 @@ def free_slots(
     not_before: datetime | None = None,
 ) -> list[datetime]:
     """Start times on a SLOT_STEP grid within the window that don't overlap any busy interval."""
-    slots = []
-    t = window_start
-    while t + duration <= window_end:
-        if (not_before is None or t >= not_before) and all(t + duration <= b0 or t >= b1 for b0, b1 in busy):
-            slots.append(t)
-        t += SLOT_STEP
-    return slots
+    return _free_slots(
+        busy,
+        window_start,
+        window_end,
+        duration,
+        slot_step=SLOT_STEP,
+        not_before=not_before,
+    )
 
 
 def create_event(
@@ -123,32 +83,42 @@ def create_event(
     duration: timedelta,
     description: str = "",
     attendee_email: str | None = None,
-) -> dict:
-    body = {
-        "summary": summary,
-        "description": description,
-        "start": {"dateTime": start.isoformat(), "timeZone": str(TZ)},
-        "end": {"dateTime": (start + duration).isoformat(), "timeZone": str(TZ)},
-    }
-    if attendee_email:
-        body["attendees"] = [{"email": attendee_email}]
-    return (
-        _service()
-        .events()
-        .insert(calendarId=CALENDAR_ID, body=body, sendUpdates="all" if attendee_email else "none")
-        .execute()
+) -> dict[str, Any]:
+    return _get_client().create_event(
+        summary=summary,
+        start=start,
+        duration=duration,
+        description=description,
+        attendee_email=attendee_email,
     )
 
 
 def add_call_summary(event_id: str, summary: str) -> None:
     """Append the post-call summary to an event's description."""
-    events = _service().events()
-    current = events.get(calendarId=CALENDAR_ID, eventId=event_id).execute().get("description", "")
-    body = {"description": f"{current}\n\nCall summary\n{summary}".strip()}
-    events.patch(calendarId=CALENDAR_ID, eventId=event_id, body=body).execute()
+    _get_client().add_call_summary(event_id, summary)
+
+
+__all__ = [
+    "CALENDAR_ID",
+    "CLOSE_HOUR",
+    "CREDENTIALS_FILE",
+    "OPEN_HOUR",
+    "SCOPES",
+    "SLOT_STEP",
+    "TOKEN_FILE",
+    "TZ",
+    "_credentials",
+    "add_call_summary",
+    "business_window",
+    "busy_intervals",
+    "create_event",
+    "free_slots",
+]
 
 
 if __name__ == "__main__":
     _credentials()
     now = datetime.now(TZ)
-    print(f"Signed in. {len(busy_intervals(now, now + timedelta(days=7)))} busy events in the next 7 days.")
+    print(
+        f"Signed in. {len(busy_intervals(now, now + timedelta(days=7)))} busy events in the next 7 days."
+    )

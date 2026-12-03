@@ -1,0 +1,85 @@
+"""Factories for building production and test ServiceContainer instances."""
+
+from __future__ import annotations
+
+from app.core.config import Settings
+from app.core.lifecycle import LifecycleManager
+from app.dependencies.container import ServiceContainer
+from app.features.handoff import MockHandoffService, UnconfiguredHandoffService
+from app.features.knowledge import MockKnowledgeService, UnconfiguredKnowledgeService
+from app.features.mcp import MockMcpAdapter, UnconfiguredMcpAdapter
+from app.features.scheduling import (
+    DefaultSchedulingService,
+    InMemoryCalendarGateway,
+    MockSchedulingService,
+)
+from app.features.scheduling.adapters.google_calendar import GoogleCalendarGateway
+from app.features.scheduling.interfaces import CalendarGateway
+from app.features.scheduling.repository import SQLiteSchedulingRepository
+from app.infrastructure.calendar.google_calendar import GoogleCalendarClient
+from app.infrastructure.database.sqlite import SQLiteDatabase
+
+
+def build_production_container(
+    settings: Settings,
+    *,
+    lifecycle: LifecycleManager | None = None,
+    calendar_gateway: CalendarGateway | None = None,
+) -> ServiceContainer:
+    """Build a ServiceContainer wired for production/local-dev execution."""
+    db = SQLiteDatabase(
+        settings.database.sqlite_path,
+        busy_timeout_ms=settings.database.busy_timeout_ms,
+    )
+    if lifecycle is not None:
+        lifecycle.register(db.close)
+
+    scheduling_repo = SQLiteSchedulingRepository(db)
+    scheduling_repo.initialize()
+
+    gateway = calendar_gateway or GoogleCalendarGateway(GoogleCalendarClient(settings.calendar))
+    scheduling_service = DefaultSchedulingService(
+        calendar=gateway,
+        tz=settings.calendar.tz,
+        open_hour=settings.calendar.open_hour,
+        close_hour=settings.calendar.close_hour,
+        slot_minutes=settings.calendar.slot_minutes,
+        repository=scheduling_repo,
+    )
+
+    return ServiceContainer(
+        scheduling=scheduling_service,
+        knowledge=UnconfiguredKnowledgeService(),
+        handoff=UnconfiguredHandoffService(),
+        mcp=UnconfiguredMcpAdapter(),
+    )
+
+
+def build_test_container(
+    settings: Settings | None = None,
+    *,
+    use_mock_scheduling: bool = False,
+) -> ServiceContainer:
+    """Build an isolated ServiceContainer using in-memory / mock implementations."""
+    cfg = settings or Settings()
+    if use_mock_scheduling:
+        scheduling_service = MockSchedulingService()
+    else:
+        db = SQLiteDatabase(":memory:")
+        repo = SQLiteSchedulingRepository(db)
+        repo.initialize()
+        scheduling_service = DefaultSchedulingService(
+            calendar=InMemoryCalendarGateway(),
+            tz=cfg.calendar.tz,
+            open_hour=cfg.calendar.open_hour,
+            close_hour=cfg.calendar.close_hour,
+            slot_minutes=cfg.calendar.slot_minutes,
+            repository=repo,
+        )
+
+    return ServiceContainer(
+        scheduling=scheduling_service,
+        knowledge=MockKnowledgeService(),
+        handoff=MockHandoffService(),
+        mcp=MockMcpAdapter(),
+    )
