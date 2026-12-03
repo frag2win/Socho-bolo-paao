@@ -149,6 +149,12 @@ class Scheduler(Agent):
             duration_minutes: Appointment length in minutes.
         """
         req_ctx = self._new_context()
+        self._orchestrator.update_booking_draft(
+            self._session_id,
+            date=date,
+            time=time,
+            duration_minutes=duration_minutes,
+        )
         result = await asyncio.to_thread(
             self._orchestrator.check_availability,
             req_ctx,
@@ -183,6 +189,15 @@ class Scheduler(Agent):
             email: Caller's email for a calendar invite, if they gave one.
         """
         req_ctx = self._new_context()
+        self._orchestrator.update_booking_draft(
+            self._session_id,
+            name=name,
+            date=date,
+            time=time,
+            purpose=purpose,
+            duration_minutes=duration_minutes,
+            email=email,
+        )
         result = await asyncio.to_thread(
             self._orchestrator.book_appointment,
             req_ctx,

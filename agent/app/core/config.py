@@ -111,8 +111,11 @@ class Settings(BaseModel):
     @classmethod
     def from_env(cls, env_file: str | Path | None = ".env.local") -> Settings:
         """Load configuration from environment variables (and optional dotenv file)."""
-        if env_file is not None and Path(env_file).exists():
-            load_dotenv(env_file, override=False)
+        if env_file is not None:
+            if Path(env_file).exists():
+                load_dotenv(env_file, override=False)
+            if env_file == ".env.local" and Path(".env").exists():
+                load_dotenv(".env", override=False)
 
         env_raw = os.getenv("APP_ENV", "development").lower()
         if env_raw not in ("development", "test", "production"):
