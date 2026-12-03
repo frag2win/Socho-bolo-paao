@@ -7,7 +7,13 @@ from typing import Any
 
 from app.contracts.common import ToolResult
 from app.contracts.context import RequestContext
-from app.contracts.scheduling import BookAppointmentRequest, CheckAvailabilityRequest
+from app.contracts.scheduling import (
+    BookAppointmentRequest,
+    CancelAppointmentRequest,
+    CheckAvailabilityRequest,
+    ListBookingsRequest,
+    RescheduleAppointmentRequest,
+)
 from app.core.errors import ErrorCode
 
 
@@ -72,8 +78,52 @@ class MockSchedulingService:
             return ToolResult.failure(ErrorCode.VALIDATION_ERROR, "Confirmation required.")
         return ToolResult.success(
             {
+                "booking_id": "bkg-mock-1",
                 "event_id": "mock-event-1",
                 "message": f"Booked: {request.purpose} for {request.name}.",
+            }
+        )
+
+    def list_bookings(self, ctx: RequestContext, request: ListBookingsRequest) -> ToolResult:
+        self.calls.append(("list_bookings", request.model_dump()))
+        if self.fail_with is not None:
+            return ToolResult.failure(self.fail_with, "Mock list failure.")
+        if not ctx.is_verified:
+            return ToolResult.failure(ErrorCode.AUTHENTICATION_REQUIRED, "Verification required.")
+        return ToolResult.success({"bookings": [], "count": 0})
+
+    def reschedule_appointment(
+        self, ctx: RequestContext, request: RescheduleAppointmentRequest
+    ) -> ToolResult:
+        self.calls.append(("reschedule_appointment", request.model_dump()))
+        if self.fail_with is not None:
+            return ToolResult.failure(self.fail_with, "Mock reschedule failure.")
+        if not ctx.is_verified:
+            return ToolResult.failure(ErrorCode.AUTHENTICATION_REQUIRED, "Verification required.")
+        if not request.confirmed:
+            return ToolResult.failure(ErrorCode.VALIDATION_ERROR, "Confirmation required.")
+        return ToolResult.success(
+            {
+                "booking_id": request.booking_id,
+                "message": f"Rescheduled booking {request.booking_id}.",
+            }
+        )
+
+    def cancel_appointment(
+        self, ctx: RequestContext, request: CancelAppointmentRequest
+    ) -> ToolResult:
+        self.calls.append(("cancel_appointment", request.model_dump()))
+        if self.fail_with is not None:
+            return ToolResult.failure(self.fail_with, "Mock cancel failure.")
+        if not ctx.is_verified:
+            return ToolResult.failure(ErrorCode.AUTHENTICATION_REQUIRED, "Verification required.")
+        if not request.confirmed:
+            return ToolResult.failure(ErrorCode.VALIDATION_ERROR, "Confirmation required.")
+        return ToolResult.success(
+            {
+                "booking_id": request.booking_id,
+                "status": "cancelled",
+                "message": f"Cancelled booking {request.booking_id}.",
             }
         )
 

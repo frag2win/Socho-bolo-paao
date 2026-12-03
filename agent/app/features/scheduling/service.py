@@ -1,14 +1,21 @@
-"""Scheduling service implementation."""
+"""Scheduling service implementation with SQLite concurrency and caller verification."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from app.contracts.common import ToolResult
 from app.contracts.context import RequestContext
-from app.contracts.scheduling import BookAppointmentRequest, CheckAvailabilityRequest
+from app.contracts.scheduling import (
+    BookAppointmentRequest,
+    CancelAppointmentRequest,
+    CheckAvailabilityRequest,
+    ListBookingsRequest,
+    RescheduleAppointmentRequest,
+)
 from app.core.errors import ErrorCode
 from app.core.exceptions import AppError
 from app.core.logging import get_logger
@@ -19,12 +26,12 @@ logger = get_logger(__name__)
 
 
 class DefaultSchedulingService:
-    """Implements SchedulingService with explicit confirmation and availability checks."""
+    """Implements SchedulingService with explicit confirmation, authz, and atomic persistence."""
 
     def __init__(
         self,
         *,
-        calendar: CalendarGateway,
+        calendar: CalendarGateway | None = None,
         tz: ZoneInfo,
         open_hour: int = 9,
         close_hour: int = 17,
@@ -40,6 +47,16 @@ class DefaultSchedulingService:
         self._repository = repository
         self._now_fn = now_fn or (lambda z: datetime.now(z))
 
+    def _combined_busy_intervals(
+        self, start: datetime, end: datetime
+    ) -> list[tuple[datetime, datetime]]:
+        busy: list[tuple[datetime, datetime]] = []
+        if self._repository is not None:
+            busy.extend(self._repository.busy_intervals(start, end))
+        if self._calendar is not None:
+            busy.extend(self._calendar.busy_intervals(start, end))
+        return busy
+
     def _alternatives(self, day: date, duration: timedelta, *, limit: int = 3) -> list[datetime]:
         now = self._now_fn(self._tz)
         found: list[datetime] = []
@@ -52,7 +69,7 @@ class DefaultSchedulingService:
             )
             if not window:
                 continue
-            busy = self._calendar.busy_intervals(*window)
+            busy = self._combined_busy_intervals(*window)
             found.extend(
                 free_slots(
                     busy,
@@ -83,7 +100,7 @@ class DefaultSchedulingService:
             )
             slots = (
                 free_slots(
-                    self._calendar.busy_intervals(*window),
+                    self._combined_busy_intervals(*window),
                     *window,
                     duration,
                     slot_step=self._slot_step,
@@ -118,7 +135,7 @@ class DefaultSchedulingService:
         elif not window or start < window[0] or start + duration > window[1]:
             reason = "That time is outside business hours."
         elif free_slots(
-            self._calendar.busy_intervals(start, start + duration),
+            self._combined_busy_intervals(start, start + duration),
             start,
             start + duration,
             duration,
@@ -134,6 +151,19 @@ class DefaultSchedulingService:
             f"{reason} Nearest open times: " + "; ".join(format_slot(s) for s in alts),
             None,
         )
+
+    def _require_verified_caller(self, ctx: RequestContext) -> ToolResult | None:
+        if not ctx.is_verified:
+            return ToolResult.failure(
+                ErrorCode.AUTHENTICATION_REQUIRED,
+                "Caller verification is required before viewing or modifying bookings.",
+            )
+        if not ctx.caller_id:
+            return ToolResult.failure(
+                ErrorCode.AUTHORIZATION_DENIED,
+                "Verified caller identity is required.",
+            )
+        return None
 
     def check_availability(
         self,
@@ -169,11 +199,13 @@ class DefaultSchedulingService:
                 "Caller confirmation is required before booking an appointment.",
             )
 
+        idem_key = request.idempotency_key or ctx.request_id
         if self._repository is not None:
-            existing = self._repository.get_by_request_id(ctx.request_id)
+            existing = self._repository.get_by_idempotency_key(idem_key)
             if existing is not None:
                 return ToolResult.success(
                     {
+                        "booking_id": existing["booking_id"],
                         "event_id": existing["event_id"],
                         "message": f"Appointment already booked for {existing['caller_name']}.",
                         "duplicate": True,
@@ -185,41 +217,65 @@ class DefaultSchedulingService:
                 request.date, request.time, request.duration_minutes
             )
             if not available or start is None:
+                if self._repository is not None:
+                    existing = self._repository.get_by_idempotency_key(idem_key)
+                    if existing is not None:
+                        return ToolResult.success(
+                            {
+                                "booking_id": existing["booking_id"],
+                                "event_id": existing["event_id"],
+                                "message": f"Appointment already booked for {existing['caller_name']}.",
+                                "duplicate": True,
+                            }
+                        )
                 return ToolResult.failure(ErrorCode.RESOURCE_CONFLICT, f"Not booked. {message}")
 
             duration = timedelta(minutes=request.duration_minutes)
-            event = self._calendar.create_event(
-                summary=f"{request.purpose} - {request.name}",
-                start=start,
-                duration=duration,
-                description=f"Booked by voice assistant for {request.name}.",
-                attendee_email=request.email,
-            )
-            if not isinstance(event, dict) or not event.get("id"):
-                return ToolResult.failure(
-                    ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE,
-                    "Calendar provider returned an invalid booking response.",
-                    retryable=True,
-                )
+            booking_id = f"bkg-{uuid.uuid4().hex[:12]}"
 
-            event_id = str(event["id"])
+            if self._calendar is not None:
+                event = self._calendar.create_event(
+                    summary=f"{request.purpose} - {request.name}",
+                    start=start,
+                    duration=duration,
+                    description=f"Booked by voice assistant for {request.name}.",
+                    attendee_email=request.email,
+                )
+                if not isinstance(event, dict) or not event.get("id"):
+                    return ToolResult.failure(
+                        ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE,
+                        "Calendar provider returned an invalid booking response.",
+                        retryable=True,
+                    )
+                event_id = str(event["id"])
+            else:
+                event_id = f"local-{uuid.uuid4().hex[:12]}"
+
+            duplicate = False
             if self._repository is not None:
-                self._repository.record_booking(
+                recorded = self._repository.record_booking(
+                    booking_id=booking_id,
+                    idempotency_key=idem_key,
                     request_id=ctx.request_id,
                     event_id=event_id,
+                    caller_id=ctx.caller_id,
                     caller_name=request.name,
                     purpose=request.purpose,
                     start_at=start,
                     end_at=start + duration,
                     attendee_email=request.email,
                 )
+                booking_id = str(recorded["booking_id"])
+                event_id = str(recorded["event_id"])
+                duplicate = bool(recorded.get("_duplicate", False))
 
             invite = f" An invite was sent to {request.email}." if request.email else ""
             return ToolResult.success(
                 {
+                    "booking_id": booking_id,
                     "event_id": event_id,
                     "message": f"Booked: {request.purpose} for {request.name} on {format_slot(start)}.{invite}",
-                    "duplicate": False,
+                    "duplicate": duplicate,
                 }
             )
         except AppError as exc:
@@ -235,6 +291,136 @@ class DefaultSchedulingService:
             )
             return ToolResult.from_exception(exc)
 
+    def list_bookings(
+        self,
+        ctx: RequestContext,
+        request: ListBookingsRequest,
+    ) -> ToolResult:
+        auth_err = self._require_verified_caller(ctx)
+        if auth_err is not None:
+            return auth_err
+        if self._repository is None:
+            return ToolResult.failure(
+                ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE,
+                "Booking storage is unavailable.",
+            )
+        assert ctx.caller_id is not None
+        bookings = self._repository.list_bookings_for_caller(ctx.caller_id, status=request.status)
+        return ToolResult.success({"bookings": bookings, "count": len(bookings)})
+
+    def reschedule_appointment(
+        self,
+        ctx: RequestContext,
+        request: RescheduleAppointmentRequest,
+    ) -> ToolResult:
+        auth_err = self._require_verified_caller(ctx)
+        if auth_err is not None:
+            return auth_err
+        if not request.confirmed:
+            return ToolResult.failure(
+                ErrorCode.VALIDATION_ERROR,
+                "Caller confirmation is required before rescheduling an appointment.",
+            )
+        if self._repository is None:
+            return ToolResult.failure(
+                ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE,
+                "Booking storage is unavailable.",
+            )
+
+        current = self._repository.get_by_booking_id(request.booking_id)
+        if current is None:
+            return ToolResult.failure(
+                ErrorCode.RESOURCE_NOT_FOUND,
+                f"Booking '{request.booking_id}' was not found.",
+            )
+        if current.get("caller_id") != ctx.caller_id:
+            return ToolResult.failure(
+                ErrorCode.AUTHORIZATION_DENIED,
+                "You are not authorized to modify this booking.",
+            )
+
+        cur_start = datetime.fromisoformat(current["start_at"])
+        cur_end = datetime.fromisoformat(current["end_at"])
+        duration_minutes = request.duration_minutes or int(
+            (cur_end - cur_start).total_seconds() // 60
+        )
+
+        try:
+            available, message, new_start = self._evaluate_slot(
+                request.new_date, request.new_time, duration_minutes
+            )
+            if not available or new_start is None:
+                return ToolResult.failure(
+                    ErrorCode.RESOURCE_CONFLICT, f"Not rescheduled. {message}"
+                )
+
+            updated = self._repository.reschedule_booking(
+                booking_id=request.booking_id,
+                new_start_at=new_start,
+                new_end_at=new_start + timedelta(minutes=duration_minutes),
+            )
+            return ToolResult.success(
+                {
+                    "booking_id": updated["booking_id"],
+                    "start_at": updated["start_at"],
+                    "end_at": updated["end_at"],
+                    "message": f"Rescheduled booking {updated['booking_id']} to {format_slot(new_start)}.",
+                }
+            )
+        except AppError as exc:
+            return ToolResult.from_exception(exc)
+        except Exception as exc:
+            return ToolResult.from_exception(exc)
+
+    def cancel_appointment(
+        self,
+        ctx: RequestContext,
+        request: CancelAppointmentRequest,
+    ) -> ToolResult:
+        auth_err = self._require_verified_caller(ctx)
+        if auth_err is not None:
+            return auth_err
+        if not request.confirmed:
+            return ToolResult.failure(
+                ErrorCode.VALIDATION_ERROR,
+                "Caller confirmation is required before cancelling an appointment.",
+            )
+        if self._repository is None:
+            return ToolResult.failure(
+                ErrorCode.EXTERNAL_SERVICE_UNAVAILABLE,
+                "Booking storage is unavailable.",
+            )
+
+        current = self._repository.get_by_booking_id(request.booking_id)
+        if current is None:
+            return ToolResult.failure(
+                ErrorCode.RESOURCE_NOT_FOUND,
+                f"Booking '{request.booking_id}' was not found.",
+            )
+        if current.get("caller_id") != ctx.caller_id:
+            return ToolResult.failure(
+                ErrorCode.AUTHORIZATION_DENIED,
+                "You are not authorized to cancel this booking.",
+            )
+
+        try:
+            cancelled = self._repository.cancel_booking(
+                booking_id=request.booking_id,
+                reason=request.reason,
+            )
+            return ToolResult.success(
+                {
+                    "booking_id": cancelled["booking_id"],
+                    "status": cancelled["status"],
+                    "already_cancelled": bool(cancelled.get("_already_cancelled", False)),
+                    "message": f"Cancelled booking {cancelled['booking_id']}.",
+                }
+            )
+        except AppError as exc:
+            return ToolResult.from_exception(exc)
+        except Exception as exc:
+            return ToolResult.from_exception(exc)
+
     def attach_call_summary(
         self,
         ctx: RequestContext,
@@ -243,6 +429,8 @@ class DefaultSchedulingService:
     ) -> ToolResult:
         if not event_id.strip():
             return ToolResult.failure(ErrorCode.VALIDATION_ERROR, "event_id is required.")
+        if self._calendar is None:
+            return ToolResult.success({"event_id": event_id, "skipped": True})
         try:
             self._calendar.add_call_summary(event_id, summary)
             return ToolResult.success({"event_id": event_id})
