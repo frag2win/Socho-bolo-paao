@@ -15,6 +15,7 @@ from app.features.scheduling import (
     MockSchedulingService,
 )
 from app.features.scheduling.adapters.google_calendar import GoogleCalendarGateway
+from app.features.scheduling.adapters.local_calendar import LocalCalendarGateway
 from app.features.scheduling.interfaces import CalendarGateway
 from app.features.scheduling.repository import SQLiteSchedulingRepository
 from app.infrastructure.calendar.google_calendar import GoogleCalendarClient
@@ -48,7 +49,17 @@ def build_production_container(
         and settings.calendar.saturday_close_hour is not None
         else None
     )
-    gateway = calendar_gateway or GoogleCalendarGateway(GoogleCalendarClient(settings.calendar))
+    has_google_creds = bool(
+        settings.calendar.token_json.get_secret_value()
+        or settings.calendar.token_file.exists()
+        or settings.calendar.credentials_file.exists()
+    )
+    if calendar_gateway is not None:
+        gateway = calendar_gateway
+    elif has_google_creds or settings.calendar.simulate_timeout:
+        gateway = GoogleCalendarGateway(GoogleCalendarClient(settings.calendar))
+    else:
+        gateway = LocalCalendarGateway(scheduling_repo)
     scheduling_service = DefaultSchedulingService(
         calendar=gateway,
         tz=settings.calendar.tz,

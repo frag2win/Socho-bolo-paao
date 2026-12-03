@@ -44,7 +44,7 @@ class VoiceProviderSettings(BaseModel):
 
     stt_model: str = "deepgram/nova-3"
     stt_language: str = "multi"
-    llm_model: str = "groq/llama-3.3-70b-versatile"
+    llm_model: str = "google/gemini-2.5-flash"
     tts_model: str = "deepgram/aura-2"
     tts_voice: str = "aura-2-asteria-en"
 
@@ -140,7 +140,7 @@ class Settings(BaseModel):
             voice=VoiceProviderSettings(
                 stt_model=os.getenv("STT_MODEL", "deepgram/nova-3"),
                 stt_language=os.getenv("STT_LANGUAGE", "multi"),
-                llm_model=os.getenv("LLM_MODEL", "groq/llama-3.3-70b-versatile"),
+                llm_model=os.getenv("LLM_MODEL", "google/gemini-2.5-flash"),
                 tts_model=os.getenv("TTS_MODEL", "deepgram/aura-2"),
                 tts_voice=os.getenv("TTS_VOICE", "aura-2-asteria-en"),
             ),

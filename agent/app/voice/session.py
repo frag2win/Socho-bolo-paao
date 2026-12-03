@@ -80,11 +80,15 @@ def create_agent_server(
             stt=inference.STT(
                 model=settings.voice.stt_model,
                 language=settings.voice.stt_language,
+                extra_kwargs={"endpointing": 2500},
             ),
             llm=inference.LLM(model=settings.voice.llm_model),
             tts=inference.TTS(model=settings.voice.tts_model, voice=settings.voice.tts_voice),
             vad=inference.VAD(),
-            turn_handling=TurnHandlingOptions(turn_detection=inference.TurnDetector()),
+            turn_handling=TurnHandlingOptions(
+                turn_detection=inference.TurnDetector(),
+                endpointing={"mode": "dynamic", "min_delay": 2.5, "max_delay": 6.0},
+            ),
         )
         scheduler = Scheduler(
             orchestrator=orchestrator,
