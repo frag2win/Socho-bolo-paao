@@ -24,11 +24,14 @@ app/infrastructure/knowledge/
   catalog.py      # load / validate / deterministic lookups
   chunking.py     # records -> retrieval chunks + speakable text
   text.py         # normalization, stopwords, synonyms, tokenizer
+  schema.py       # JSON Schema export for authors and editors
   data/kb.json    # dental-clinic seed (Sumit owns final content)
+  README.md       # content-authoring guide
 
 app/features/knowledge/
   retriever.py    # in-memory TF-IDF cosine index
   default.py      # DefaultKnowledgeService + build_knowledge_service()
+  authoring.py    # stats, starter template, offline retrieval evaluation
 ```
 
 ## Quick start
@@ -36,8 +39,14 @@ app/features/knowledge/
 ```bash
 cd agent
 uv run python scripts/demo_knowledge.py
+uv run python scripts/validate_kb.py
+uv run python scripts/kb_health.py --questions tests/fixtures/knowledge/eval.jsonl
 uv run python -m pytest tests/unit/test_knowledge_*.py -q
 ```
+
+Content owners should read
+[`app/infrastructure/knowledge/README.md`](../../infrastructure/knowledge/README.md)
+for the field reference, starter template, and validation checklist.
 
 Custom KB:
 
@@ -133,6 +142,18 @@ cross-checked so a dangling reference fails validation with a clear message.
 To add content, edit `data/kb.json` (or point `KNOWLEDGE_KB_PATH` at another
 file). Validation runs on every startup; malformed JSON, duplicate IDs, bad
 times, and unknown references are rejected.
+
+Authoring workflow (from `agent/`):
+
+```bash
+uv run python scripts/validate_kb.py              # validate + count content
+uv run python scripts/validate_kb.py --schema     # print JSON Schema
+uv run python scripts/validate_kb.py --template data/kb.json
+uv run python scripts/kb_health.py --questions path/to/eval.jsonl
+```
+
+See [`app/infrastructure/knowledge/README.md`](../../infrastructure/knowledge/README.md)
+for the full field reference and acceptance checklist.
 
 ## Retrieval behaviour
 
