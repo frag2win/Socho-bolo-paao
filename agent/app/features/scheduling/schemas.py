@@ -12,10 +12,19 @@ def business_window(
     tz: ZoneInfo,
     open_hour: int = 9,
     close_hour: int = 17,
+    saturday_hours: tuple[int, int] | None = None,
 ) -> tuple[datetime, datetime] | None:
-    """Opening and closing time for a day, or None if closed (weekends)."""
-    if day.weekday() >= 5:
+    """Opening and closing time for a day, or None if closed."""
+    if day.weekday() == 6:
         return None
+    if day.weekday() == 5:
+        if saturday_hours is None:
+            return None
+        sat_open, sat_close = saturday_hours
+        return (
+            datetime.combine(day, time(sat_open), tz),
+            datetime.combine(day, time(sat_close), tz),
+        )
     return (
         datetime.combine(day, time(open_hour), tz),
         datetime.combine(day, time(close_hour), tz),

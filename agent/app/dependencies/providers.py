@@ -42,12 +42,19 @@ def build_production_container(
     handoff_repo.initialize()
     handoff_service = SQLiteHandoffService(handoff_repo)
 
+    sat_hours = (
+        (settings.calendar.saturday_open_hour, settings.calendar.saturday_close_hour)
+        if settings.calendar.saturday_open_hour is not None
+        and settings.calendar.saturday_close_hour is not None
+        else None
+    )
     gateway = calendar_gateway or GoogleCalendarGateway(GoogleCalendarClient(settings.calendar))
     scheduling_service = DefaultSchedulingService(
         calendar=gateway,
         tz=settings.calendar.tz,
         open_hour=settings.calendar.open_hour,
         close_hour=settings.calendar.close_hour,
+        saturday_hours=sat_hours,
         slot_minutes=settings.calendar.slot_minutes,
         repository=scheduling_repo,
     )

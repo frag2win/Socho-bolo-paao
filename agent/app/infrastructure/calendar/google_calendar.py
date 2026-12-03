@@ -88,6 +88,8 @@ class GoogleCalendarClient:
 
     def busy_intervals(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
         """Fetch busy (non-transparent) event intervals overlapping [start, end)."""
+        if self._settings.simulate_timeout:
+            raise ExternalServiceTimeoutError("Calendar lookup timed out (simulated).")
         try:
             items = (
                 self._service()
@@ -185,6 +187,64 @@ class GoogleCalendarClient:
             raise ExternalServiceTimeoutError("Calendar summary update timed out.") from exc
         except HttpError as exc:
             raise ExternalServiceUnavailableError("Calendar summary update failed.") from exc
+        except ExternalServiceUnavailableError:
+            raise
+        except Exception as exc:
+            raise ExternalServiceUnavailableError("Calendar service is unavailable.") from exc
+
+    def update_event(
+        self,
+        event_id: str,
+        *,
+        start: datetime,
+        duration: timedelta,
+    ) -> dict[str, Any]:
+        """Update an existing Google Calendar event's start and end time."""
+        body: dict[str, Any] = {
+            "start": {"dateTime": start.isoformat(), "timeZone": str(self._settings.tz)},
+            "end": {"dateTime": (start + duration).isoformat(), "timeZone": str(self._settings.tz)},
+        }
+        try:
+            return (
+                self._service()
+                .events()
+                .patch(
+                    calendarId=self._settings.calendar_id,
+                    eventId=event_id,
+                    body=body,
+                    sendUpdates="all",
+                )
+                .execute()
+            )
+        except TimeoutError as exc:
+            raise ExternalServiceTimeoutError("Calendar reschedule timed out.") from exc
+        except HttpError as exc:
+            raise ExternalServiceUnavailableError("Calendar reschedule failed.") from exc
+        except ExternalServiceUnavailableError:
+            raise
+        except Exception as exc:
+            raise ExternalServiceUnavailableError("Calendar service is unavailable.") from exc
+
+    def delete_event(self, event_id: str) -> None:
+        """Delete a Google Calendar event (ignoring 404/410 if already removed)."""
+        try:
+            (
+                self._service()
+                .events()
+                .delete(
+                    calendarId=self._settings.calendar_id,
+                    eventId=event_id,
+                    sendUpdates="all",
+                )
+                .execute()
+            )
+        except TimeoutError as exc:
+            raise ExternalServiceTimeoutError("Calendar cancellation timed out.") from exc
+        except HttpError as exc:
+            status = getattr(getattr(exc, "resp", None), "status", None)
+            if status in (404, 410):
+                return
+            raise ExternalServiceUnavailableError("Calendar cancellation failed.") from exc
         except ExternalServiceUnavailableError:
             raise
         except Exception as exc:

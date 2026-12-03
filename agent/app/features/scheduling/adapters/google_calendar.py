@@ -36,3 +36,15 @@ class GoogleCalendarGateway:
 
     def add_call_summary(self, event_id: str, summary: str) -> None:
         self._client.add_call_summary(event_id, summary)
+
+    def update_event(
+        self,
+        event_id: str,
+        *,
+        start: datetime,
+        duration: timedelta,
+    ) -> dict[str, Any]:
+        return self._client.update_event(event_id, start=start, duration=duration)
+
+    def delete_event(self, event_id: str) -> None:
+        self._client.delete_event(event_id)

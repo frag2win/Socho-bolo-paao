@@ -50,16 +50,19 @@ class VoiceProviderSettings(BaseModel):
 
 
 class GoogleCalendarSettings(BaseModel):
-    """Google Calendar integration settings."""
+    """Google Calendar integration settings (aligned with Smile Dental Clinic kb.json)."""
 
-    timezone: str = "America/New_York"
+    timezone: str = "Asia/Kolkata"
     calendar_id: str = "primary"
     credentials_file: Path = Path("credentials.json")
     token_file: Path = Path("token.json")
     token_json: SecretStr = SecretStr("")
     open_hour: int = Field(default=9, ge=0, le=23)
-    close_hour: int = Field(default=17, ge=1, le=24)
+    close_hour: int = Field(default=18, ge=1, le=24)
+    saturday_open_hour: int | None = Field(default=10, ge=0, le=23)
+    saturday_close_hour: int | None = Field(default=14, ge=1, le=24)
     slot_minutes: int = Field(default=30, ge=5, le=240)
+    simulate_timeout: bool = False
 
     @field_validator("timezone")
     @classmethod
@@ -142,14 +145,18 @@ class Settings(BaseModel):
                 tts_voice=os.getenv("TTS_VOICE", "aura-2-asteria-en"),
             ),
             calendar=GoogleCalendarSettings(
-                timezone=os.getenv("TIMEZONE", "America/New_York"),
+                timezone=os.getenv("TIMEZONE", "Asia/Kolkata"),
                 calendar_id=os.getenv("CALENDAR_ID", "primary"),
                 credentials_file=Path(os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")),
                 token_file=Path(os.getenv("GOOGLE_TOKEN_FILE", "token.json")),
                 token_json=SecretStr(os.getenv("GOOGLE_TOKEN_JSON", "")),
                 open_hour=int(os.getenv("BUSINESS_OPEN_HOUR", "9")),
-                close_hour=int(os.getenv("BUSINESS_CLOSE_HOUR", "17")),
+                close_hour=int(os.getenv("BUSINESS_CLOSE_HOUR", "18")),
+                saturday_open_hour=int(os.getenv("SATURDAY_OPEN_HOUR", "10")),
+                saturday_close_hour=int(os.getenv("SATURDAY_CLOSE_HOUR", "14")),
                 slot_minutes=int(os.getenv("SLOT_MINUTES", "30")),
+                simulate_timeout=os.getenv("SIMULATE_CALENDAR_TIMEOUT", "false").lower()
+                in ("1", "true", "yes"),
             ),
             database=DatabaseSettings(
                 sqlite_path=Path(os.getenv("DATABASE_PATH", "data/socho_bolo_pao.db")),

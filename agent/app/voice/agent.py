@@ -30,7 +30,7 @@ Language & corrections:
 - If the caller corrects or changes any detail mid-turn (such as date, time, name, or purpose), update it and confirm the updated details once before booking.
 
 How to handle a booking:
-1. Find out what the appointment is for, the preferred day and time, and the caller's name.
+1. Find out what the appointment is for, the preferred day and time, the caller's name, and their phone number (so they can look up or modify their booking later).
    Ask one question at a time. If the caller gives several details at once, don't ask for them again.
    Speech recognition often mishears names. If the caller spells a name, use the spelling exactly.
 2. Work out the exact date yourself from relative phrases like "tomorrow" or "next Tuesday", using today's date above.
@@ -183,6 +183,13 @@ class Scheduler(Agent):
             time=time,
             duration_minutes=duration_minutes,
         )
+        if result.ok and result.data and result.data.get("slots"):
+            await self._publish_ui_event(
+                {
+                    "type": "slots_offered",
+                    "slots": result.data["slots"],
+                }
+            )
         return _spoken_message(
             result,
             "The calendar is unavailable right now. Apologize and suggest calling back later.",
@@ -198,6 +205,7 @@ class Scheduler(Agent):
         purpose: str,
         duration_minutes: int = 30,
         email: str | None = None,
+        phone: str | None = None,
     ) -> str:
         """Create the calendar event. Only call after the caller has explicitly confirmed all details.
 
@@ -208,7 +216,12 @@ class Scheduler(Agent):
             purpose: Short description of the appointment, e.g. "Haircut" or "Dental checkup".
             duration_minutes: Appointment length in minutes.
             email: Caller's email for a calendar invite, if they gave one.
+            phone: Caller's phone number (stored as caller_id for future lookup/reschedule/cancel).
         """
+        if phone and phone.strip():
+            self._orchestrator.get_state(self._session_id).set_verified_caller(phone.strip())
+        elif email and email.strip() and not self._orchestrator.get_state(self._session_id).caller_id:
+            self._orchestrator.get_state(self._session_id).set_verified_caller(email.strip())
         req_ctx = self._new_context()
         self._orchestrator.update_booking_draft(
             self._session_id,
@@ -316,8 +329,8 @@ class Scheduler(Agent):
                     "action": "rescheduled",
                     "booking": {
                         "id": str(result.data.get("booking_id", booking_id)),
-                        "provider": "Clinic Specialist",
-                        "service": "Rescheduled Visit",
+                        "provider": str(result.data.get("caller_name") or "Caller"),
+                        "service": str(result.data.get("purpose") or "Appointment"),
                         "date": new_date,
                         "time": new_time,
                         "status": "Rescheduled",
@@ -348,16 +361,19 @@ class Scheduler(Agent):
             confirmed=True,
         )
         if result.ok and result.data:
+            start_at = str(result.data.get("start_at") or "")
+            cancelled_date = start_at[:10] if len(start_at) >= 10 else ""
+            cancelled_time = start_at[11:16] if len(start_at) >= 16 else ""
             await self._publish_ui_event(
                 {
                     "type": "booking_updated",
                     "action": "cancelled",
                     "booking": {
                         "id": str(result.data.get("booking_id", booking_id)),
-                        "provider": "Clinic Specialist",
-                        "service": "Cancelled Visit",
-                        "date": "",
-                        "time": "",
+                        "provider": str(result.data.get("caller_name") or "Caller"),
+                        "service": str(result.data.get("purpose") or "Appointment"),
+                        "date": cancelled_date,
+                        "time": cancelled_time,
                         "status": "Cancelled",
                     },
                 }

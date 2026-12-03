@@ -29,6 +29,20 @@ class CalendarGateway(Protocol):
         """Append a call summary to an existing event."""
         ...
 
+    def update_event(
+        self,
+        event_id: str,
+        *,
+        start: datetime,
+        duration: timedelta,
+    ) -> dict[str, Any]:
+        """Update an existing calendar event's start/end time."""
+        ...
+
+    def delete_event(self, event_id: str) -> None:
+        """Delete or cancel an existing calendar event."""
+        ...
+
 
 class SchedulingRepository(Protocol):
     """Port for scheduling-owned persistence (idempotency, concurrency, and lifecycle)."""

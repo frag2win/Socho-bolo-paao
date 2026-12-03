@@ -155,3 +155,28 @@ def test_orchestrator_scheduling_lifecycle_with_verification(
         },
     )
     assert cancelled.ok is True
+    assert cancelled.data is not None
+    assert cancelled.data["caller_name"] == "Sam"
+    assert cancelled.data["purpose"] == "Checkup"
+    assert cancelled.data["start_at"].startswith("2026-12-29")
+
+    # Cancelled slot is freed in CalendarGateway and can be booked again
+    reavail = orchestrator.check_availability(verified_ctx, date="2026-12-29", time="14:00")
+    assert reavail.ok is True and reavail.data is not None
+    assert reavail.data["available"] is True
+    assert len(reavail.data["slots"]) >= 1
+
+
+def test_saturday_hours_and_legacy_scheduler_wiring():
+    from datetime import date
+    from zoneinfo import ZoneInfo
+
+    from app.features.scheduling.schemas import business_window
+
+    ist = ZoneInfo("Asia/Kolkata")
+    sat_win = business_window(
+        date(2026, 10, 24), tz=ist, open_hour=9, close_hour=18, saturday_hours=(10, 14)
+    )
+    assert sat_win is not None
+    assert sat_win[0].hour == 10 and sat_win[1].hour == 14
+    assert business_window(date(2026, 10, 25), tz=ist, saturday_hours=(10, 14)) is None

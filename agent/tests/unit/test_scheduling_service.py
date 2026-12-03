@@ -40,6 +40,15 @@ class _FailingGateway:
         if self._exc:
             raise self._exc
 
+    def update_event(self, event_id: str, *, start: datetime, duration: timedelta) -> dict[str, Any]:
+        if self._exc:
+            raise self._exc
+        return {"id": event_id}
+
+    def delete_event(self, event_id: str) -> None:
+        if self._exc:
+            raise self._exc
+
 
 def _make_service(gateway: Any, db: SQLiteDatabase | None = None) -> DefaultSchedulingService:
     repo = None

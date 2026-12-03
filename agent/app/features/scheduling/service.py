@@ -35,6 +35,7 @@ class DefaultSchedulingService:
         tz: ZoneInfo,
         open_hour: int = 9,
         close_hour: int = 17,
+        saturday_hours: tuple[int, int] | None = None,
         slot_minutes: int = 30,
         repository: SchedulingRepository | None = None,
         now_fn: Callable[[ZoneInfo], datetime] | None = None,
@@ -43,6 +44,7 @@ class DefaultSchedulingService:
         self._tz = tz
         self._open_hour = open_hour
         self._close_hour = close_hour
+        self._saturday_hours = saturday_hours
         self._slot_step = timedelta(minutes=slot_minutes)
         self._repository = repository
         self._now_fn = now_fn or (lambda z: datetime.now(z))
@@ -66,6 +68,7 @@ class DefaultSchedulingService:
                 tz=self._tz,
                 open_hour=self._open_hour,
                 close_hour=self._close_hour,
+                saturday_hours=self._saturday_hours,
             )
             if not window:
                 continue
@@ -96,7 +99,11 @@ class DefaultSchedulingService:
         now = self._now_fn(self._tz)
         if start is None:
             window = business_window(
-                d, tz=self._tz, open_hour=self._open_hour, close_hour=self._close_hour
+                d,
+                tz=self._tz,
+                open_hour=self._open_hour,
+                close_hour=self._close_hour,
+                saturday_hours=self._saturday_hours,
             )
             slots = (
                 free_slots(
@@ -128,7 +135,11 @@ class DefaultSchedulingService:
             return False, msg, None
 
         window = business_window(
-            d, tz=self._tz, open_hour=self._open_hour, close_hour=self._close_hour
+            d,
+            tz=self._tz,
+            open_hour=self._open_hour,
+            close_hour=self._close_hour,
+            saturday_hours=self._saturday_hours,
         )
         if start < now:
             reason = "That time is in the past."
@@ -171,10 +182,39 @@ class DefaultSchedulingService:
         request: CheckAvailabilityRequest,
     ) -> ToolResult:
         try:
-            available, message, _ = self._evaluate_slot(
+            available, message, start = self._evaluate_slot(
                 request.date, request.time, request.duration_minutes
             )
-            return ToolResult.success({"available": available, "message": message})
+            offered_slots: list[dict[str, str]] = []
+            if available and start is not None:
+                offered_slots.append(
+                    {
+                        "date": start.date().isoformat(),
+                        "time": start.strftime("%H:%M"),
+                        "label": format_slot(start),
+                    }
+                )
+            else:
+                alts = self._alternatives(
+                    date.fromisoformat(request.date),
+                    timedelta(minutes=request.duration_minutes),
+                    limit=4,
+                )
+                offered_slots = [
+                    {
+                        "date": s.date().isoformat(),
+                        "time": s.strftime("%H:%M"),
+                        "label": format_slot(s),
+                    }
+                    for s in alts
+                ]
+            return ToolResult.success(
+                {
+                    "available": available,
+                    "message": message,
+                    "slots": offered_slots,
+                }
+            )
         except AppError as exc:
             logger.warning(
                 "availability check failed",
@@ -364,6 +404,15 @@ class DefaultSchedulingService:
                     ErrorCode.RESOURCE_CONFLICT, f"Not rescheduled. {message}"
                 )
 
+            if self._calendar is not None and current.get("event_id"):
+                ev_id = str(current["event_id"])
+                if not ev_id.startswith("local-"):
+                    self._calendar.update_event(
+                        ev_id,
+                        start=new_start,
+                        duration=timedelta(minutes=duration_minutes),
+                    )
+
             updated = self._repository.reschedule_booking(
                 booking_id=request.booking_id,
                 new_start_at=new_start,
@@ -372,6 +421,9 @@ class DefaultSchedulingService:
             return ToolResult.success(
                 {
                     "booking_id": updated["booking_id"],
+                    "event_id": updated.get("event_id"),
+                    "caller_name": updated.get("caller_name", current.get("caller_name", "")),
+                    "purpose": updated.get("purpose", current.get("purpose", "")),
                     "start_at": updated["start_at"],
                     "end_at": updated["end_at"],
                     "message": f"Rescheduled booking {updated['booking_id']} to {format_slot(new_start)}.",
@@ -414,6 +466,15 @@ class DefaultSchedulingService:
             )
 
         try:
+            if (
+                self._calendar is not None
+                and current.get("event_id")
+                and current.get("status") != "cancelled"
+            ):
+                ev_id = str(current["event_id"])
+                if not ev_id.startswith("local-"):
+                    self._calendar.delete_event(ev_id)
+
             cancelled = self._repository.cancel_booking(
                 booking_id=request.booking_id,
                 reason=request.reason,
@@ -421,6 +482,11 @@ class DefaultSchedulingService:
             return ToolResult.success(
                 {
                     "booking_id": cancelled["booking_id"],
+                    "event_id": cancelled.get("event_id"),
+                    "caller_name": cancelled.get("caller_name", current.get("caller_name", "")),
+                    "purpose": cancelled.get("purpose", current.get("purpose", "")),
+                    "start_at": cancelled.get("start_at", current.get("start_at", "")),
+                    "end_at": cancelled.get("end_at", current.get("end_at", "")),
                     "status": cancelled["status"],
                     "already_cancelled": bool(cancelled.get("_already_cancelled", False)),
                     "message": f"Cancelled booking {cancelled['booking_id']}.",

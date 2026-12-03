@@ -54,6 +54,35 @@ class InMemoryCalendarGateway:
     def add_call_summary(self, event_id: str, summary: str) -> None:
         self.summaries.append((event_id, summary))
 
+    def update_event(
+        self,
+        event_id: str,
+        *,
+        start: datetime,
+        duration: timedelta,
+    ) -> dict[str, Any]:
+        new_end = start + duration
+        for item in self.created:
+            if item["id"] == event_id:
+                old_pair = (item["start"], item["end"])
+                if old_pair in self.busy:
+                    self.busy.remove(old_pair)
+                item["start"] = start
+                item["end"] = new_end
+                self.busy.append((start, new_end))
+                return {"id": event_id}
+        self.busy.append((start, new_end))
+        return {"id": event_id}
+
+    def delete_event(self, event_id: str) -> None:
+        for idx, item in enumerate(self.created):
+            if item["id"] == event_id:
+                old_pair = (item["start"], item["end"])
+                if old_pair in self.busy:
+                    self.busy.remove(old_pair)
+                self.created.pop(idx)
+                return
+
 
 class MockSchedulingService:
     """Configurable mock SchedulingService for orchestrator tests."""
