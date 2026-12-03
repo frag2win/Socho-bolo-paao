@@ -13,6 +13,8 @@ from app.contracts.context import RequestContext
 from app.core.config import Settings
 from app.core.logging import get_logger, set_correlation_ids
 from app.dependencies.container import ServiceContainer
+from app.infrastructure.database.conversations import SQLiteConversationStore
+from app.infrastructure.database.sqlite import SQLiteDatabase
 from app.infrastructure.observability.cost_logger import CostLogger
 from app.voice.agent import Scheduler, extract_transcript, summarize_call
 from app.voice.orchestrator import VoiceOrchestrator
@@ -51,11 +53,23 @@ def log_session_usage(cost_logger: CostLogger, settings: Settings) -> None:
         cost_logger.log_usage(provider=provider, model=model)
 
 
-def create_agent_server(settings: Settings, services: ServiceContainer) -> AgentServer:
+def create_agent_server(
+    settings: Settings,
+    services: ServiceContainer,
+    *,
+    conversation_store: SQLiteConversationStore | None = None,
+) -> AgentServer:
     """Create and configure the LiveKit AgentServer with injected services."""
     server = AgentServer()
     orchestrator = VoiceOrchestrator(services)
     cost_logger = CostLogger()
+    if conversation_store is None:
+        db = SQLiteDatabase(
+            settings.database.sqlite_path,
+            busy_timeout_ms=settings.database.busy_timeout_ms,
+        )
+        conversation_store = SQLiteConversationStore(db)
+        conversation_store.initialize()
 
     @server.rtc_session(agent_name=settings.livekit.agent_name)
     async def entrypoint(ctx: agents.JobContext) -> None:
@@ -91,14 +105,30 @@ def create_agent_server(settings: Settings, services: ServiceContainer) -> Agent
             transcript = extract_transcript(session)
             if not transcript:
                 return
+            ended = datetime.now(settings.calendar.tz)
+            secs = int((ended - started).total_seconds())
             try:
                 summary = await summarize_call(session.llm, transcript)
             except Exception:
                 logger.exception("call summary failed")
-                return
-            secs = int((datetime.now(settings.calendar.tz) - started).total_seconds())
+                summary = "Outcome: Completed (summary unavailable)"
             summary += f"\nCall length: {secs // 60}m {secs % 60}s"
             logger.info("call summary", extra={"extra_fields": {"summary": summary}})
+            state = orchestrator.get_state(session_id)
+            try:
+                await asyncio.to_thread(
+                    conversation_store.save_conversation,
+                    session_id=session_id,
+                    caller_id=state.caller_id,
+                    started_at=started,
+                    ended_at=ended,
+                    duration_seconds=secs,
+                    summary=summary,
+                    transcript=transcript,
+                    booked_event_ids=list(scheduler.booked_event_ids),
+                )
+            except Exception:
+                logger.exception("failed to persist voice conversation")
             for event_id in scheduler.booked_event_ids:
                 req_ctx = RequestContext(
                     request_id=str(uuid.uuid4()),

@@ -1,6 +1,6 @@
 'use client';
 
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { TokenSource, Track } from 'livekit-client';
 import {
@@ -9,9 +9,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Menu,
+  MessageSquare,
   Mic,
   MicOff,
-  PhoneCall,
   Plus,
   Volume2,
   X,
@@ -44,9 +44,10 @@ interface VoiceConsoleProps {
   tokenServerId?: string;
   tokenEndpoint: string;
   agentName?: string;
+  initialView?: ActiveView;
 }
 
-type ActiveView = 'live-voice' | 'calendar';
+type ActiveView = 'live-voice' | 'chat' | 'calendar';
 
 interface InlineCardState {
   slotsOffered: { date: string; provider: string; slots: string[] } | null;
@@ -54,22 +55,43 @@ interface InlineCardState {
   callbackRequested: { ticket_id: string; summary: string } | null;
 }
 
-const QUICK_PHRASES = [
+type RagSource = {
+  kind: 'call' | 'booking' | 'kb';
+  label: string;
+  excerpt: string;
+};
+
+type RagChatMessage = {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  sources?: RagSource[];
+};
+
+type StoredCallSummary = {
+  session_id: string;
+  started_at: string;
+  duration_seconds: number;
+  summary: string;
+  transcript: string;
+};
+
+const CHAT_QUICK_PROMPTS = [
   {
-    q: 'Kal shaam ke liye appointment book karna hai',
-    sub: 'See available times & book in one tap',
+    q: 'What did we discuss in my last voice call?',
+    sub: 'Search saved call transcripts',
   },
   {
-    q: 'Aapki clinic timing kya hai?',
-    sub: 'Ask clinic hours in Hinglish',
+    q: 'What are my upcoming appointments?',
+    sub: 'Check SQLite bookings',
   },
   {
-    q: 'Do you offer dental implants?',
-    sub: 'Check an unlisted service',
+    q: 'What are your clinic hours and location?',
+    sub: 'Grounded clinic knowledge base',
   },
   {
-    q: 'Connect me to a human receptionist',
-    sub: 'Request a calm front-desk callback',
+    q: 'Which providers and services are available?',
+    sub: 'Check doctors & services',
   },
 ];
 
@@ -185,15 +207,15 @@ function SignatureWaveform() {
   );
 }
 
-function ConsoleInner() {
+function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView }) {
   const { isConnected, start, end } = useSessionContext();
   const agent = useAgent();
-  const { messages, send, isSending } = useSessionMessages();
+  const { messages, send } = useSessionMessages();
 
-  const [activeView, setActiveView] = useState<ActiveView>('live-voice');
+  const [activeView, setActiveView] = useState<ActiveView>(initialView);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [chatInput, setChatInput] = useState('');
+  const autoStartedRef = useRef(false);
   const [contextBanner, setContextBanner] = useState<{
     eyebrow: string;
     title: string;
@@ -202,6 +224,10 @@ function ConsoleInner() {
   const [bookings, setBookings] = useState<BookingItem[]>([]);
   const [calMonth, setCalMonth] = useState(() => new Date(2026, 11, 1));
   const [selectedDateIso, setSelectedDateIso] = useState<string | null>(null);
+  const [ragMessages, setRagMessages] = useState<RagChatMessage[]>([]);
+  const [ragQuery, setRagQuery] = useState('');
+  const [ragLoading, setRagLoading] = useState(false);
+  const [storedCalls, setStoredCalls] = useState<StoredCallSummary[]>([]);
   const [inlineCards, setInlineCards] = useState<InlineCardState>({
     slotsOffered: null,
     latestBooking: null,
@@ -245,6 +271,29 @@ function ConsoleInner() {
       active = false;
     };
   }, []);
+
+  const refreshStoredCalls = useCallback(async () => {
+    try {
+      const res = await fetch('/api/chat');
+      if (!res.ok) return;
+      const data = (await res.json()) as { conversations?: StoredCallSummary[] };
+      if (Array.isArray(data.conversations)) {
+        setStoredCalls(data.conversations);
+      }
+    } catch {
+      // Ignore if DB not initialized yet
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshStoredCalls();
+    if (!isConnected) {
+      const timer = setTimeout(() => {
+        void refreshStoredCalls();
+      }, 1200);
+      return () => clearTimeout(timer);
+    }
+  }, [isConnected, refreshStoredCalls]);
 
   // Subscribe to backend sbp.ui_events over LiveKit data channel
   const handleUiEvent = useCallback((msg: { payload: Uint8Array }) => {
@@ -308,27 +357,29 @@ function ConsoleInner() {
   const latestAgentMsg = [...messages].reverse().find((m) => !m.from?.isLocal)?.message;
 
   // Status pill calculation
-  let statusText = 'Ready';
-  let statusMode: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' = 'idle';
-  let waveStateText = 'READY TO TALK';
+  let statusText = starting ? 'Connecting...' : 'Ready';
+  let statusMode: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' = starting
+    ? 'connecting'
+    : 'idle';
+  let waveStateText = starting ? 'CONNECTING...' : 'TAP TO SPEAK';
 
   if (isConnected) {
     if (!agent.isConnected) {
-      statusText = 'Connecting to Ava...';
+      statusText = 'Connecting...';
       statusMode = 'connecting';
-      waveStateText = 'CONNECTING TO AVA...';
+      waveStateText = 'CONNECTING...';
     } else if (agent.state === 'thinking') {
       statusText = 'Thinking';
       statusMode = 'thinking';
-      waveStateText = 'CHECKING SCHEDULE...';
+      waveStateText = 'THINKING...';
     } else if (agent.state === 'speaking') {
-      statusText = 'Ava speaking';
+      statusText = 'Speaking';
       statusMode = 'speaking';
-      waveStateText = 'AVA SPEAKING';
+      waveStateText = 'SPEAKING';
     } else {
       statusText = 'Listening';
       statusMode = 'listening';
-      waveStateText = micToggle.enabled ? 'LISTENING' : 'MIC MUTED';
+      waveStateText = micToggle.enabled ? 'LISTENING — JUST SPEAK' : 'MIC MUTED';
     }
   }
 
@@ -351,12 +402,8 @@ function ConsoleInner() {
     }
   };
 
-  const handleToggleCall = async () => {
-    if (isConnected) {
-      end();
-      toast('Voice call ended.');
-      return;
-    }
+  const startVoiceCall = useCallback(async () => {
+    if (isConnected || starting) return;
     setStarting(true);
     try {
       await start();
@@ -365,18 +412,83 @@ function ConsoleInner() {
     } finally {
       setStarting(false);
     }
+  }, [isConnected, starting, start]);
+
+  useEffect(() => {
+    if (initialView === 'live-voice' && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      void startVoiceCall();
+    }
+  }, [initialView, startVoiceCall]);
+
+  const handleToggleCall = async () => {
+    if (isConnected) {
+      end();
+      toast('Voice call ended.');
+      return;
+    }
+    await startVoiceCall();
   };
 
-  const handleChatSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const val = chatInput.trim();
-    if (!val || isSending) return;
-    setChatInput('');
-    await ensureConnectedAndSend(val);
+  const handleAskRagChat = async (promptText?: string) => {
+    const query = (promptText ?? ragQuery).trim();
+    if (!query || ragLoading) return;
+    if (!promptText) {
+      setRagQuery('');
+    }
+
+    const userMsg: RagChatMessage = {
+      id: `rag-u-${Date.now()}`,
+      role: 'user',
+      text: query,
+    };
+    setRagMessages((prev) => [...prev, userMsg]);
+    setRagLoading(true);
+
+    try {
+      const liveTranscript = messages.map((m) => ({
+        role: m.from?.isLocal ? 'Caller' : 'Ava',
+        text: m.message,
+      }));
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, liveTranscript }),
+      });
+      if (!res.ok) {
+        throw new Error(`Request failed (${res.status})`);
+      }
+      const data = (await res.json()) as { answer?: string; sources?: RagSource[] };
+      const assistantMsg: RagChatMessage = {
+        id: `rag-a-${Date.now()}`,
+        role: 'assistant',
+        text: data.answer || "I don't have that information in your saved calls or clinic records.",
+        sources: Array.isArray(data.sources) ? data.sources : [],
+      };
+      setRagMessages((prev) => [...prev, assistantMsg]);
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : 'Could not query conversation RAG.');
+    } finally {
+      setRagLoading(false);
+    }
+  };
+
+  const navigateView = (view: ActiveView) => {
+    setActiveView(view);
+    setSidebarOpen(false);
+    if (typeof window !== 'undefined') {
+      const targetPath = view === 'chat' ? '/app/chat' : '/app';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(null, '', targetPath);
+      }
+    }
+    if (view === 'live-voice' && !isConnected && !starting) {
+      void startVoiceCall();
+    }
   };
 
   const handleManageWithAva = async (b: BookingItem) => {
-    setActiveView('live-voice');
+    navigateView('live-voice');
     setContextBanner({
       eyebrow: 'MANAGING APPOINTMENT',
       title: `${b.provider} — ${b.service} (${formatFriendlyDate(b.date)}, ${b.time})`,
@@ -387,7 +499,7 @@ function ConsoleInner() {
   };
 
   const handleBookAgainWithAva = async (b: BookingItem) => {
-    setActiveView('live-voice');
+    navigateView('live-voice');
     setContextBanner({
       eyebrow: 'BOOKING FOLLOW-UP WITH',
       title: `${b.provider} — ${b.service}`,
@@ -488,10 +600,7 @@ function ConsoleInner() {
         <nav className="grid gap-1.5">
           <button
             type="button"
-            onClick={() => {
-              setActiveView('live-voice');
-              setSidebarOpen(false);
-            }}
+            onClick={() => navigateView('live-voice')}
             className={`flex w-full items-center justify-between gap-2.5 rounded-[9px] px-3 py-2.5 text-left text-[13.5px] transition-colors ${
               activeView === 'live-voice'
                 ? 'bg-[#dfe8dc] font-semibold text-[#2c4735]'
@@ -511,10 +620,27 @@ function ConsoleInner() {
 
           <button
             type="button"
-            onClick={() => {
-              setActiveView('calendar');
-              setSidebarOpen(false);
-            }}
+            onClick={() => navigateView('chat')}
+            className={`flex w-full items-center justify-between gap-2.5 rounded-[9px] px-3 py-2.5 text-left text-[13.5px] transition-colors ${
+              activeView === 'chat'
+                ? 'bg-[#dfe8dc] font-semibold text-[#2c4735]'
+                : 'font-medium text-[#5c635b] hover:bg-[#e6dfd2] hover:text-[#252c2a]'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <MessageSquare className="h-4 w-4" />
+              <span>Live Conversation</span>
+            </span>
+            {messages.length > 0 && (
+              <span className="rounded-full bg-[#405b48]/15 px-2 py-0.5 font-mono text-[10px] font-medium text-[#405b48]">
+                {messages.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => navigateView('calendar')}
             className={`flex w-full items-center justify-between gap-2.5 rounded-[9px] px-3 py-2.5 text-left text-[13.5px] transition-colors ${
               activeView === 'calendar'
                 ? 'bg-[#dfe8dc] font-semibold text-[#2c4735]'
@@ -579,7 +705,9 @@ function ConsoleInner() {
             <span className="truncate font-mono text-[11px] text-[#77796f]">
               {activeView === 'live-voice'
                 ? 'appointments / live-voice'
-                : 'appointments / calendar-bookings'}
+                : activeView === 'chat'
+                  ? 'appointments / live-conversation'
+                  : 'appointments / calendar-bookings'}
             </span>
           </div>
 
@@ -607,41 +735,11 @@ function ConsoleInner() {
         </header>
 
         <main className="mx-auto w-full max-w-[1180px] px-4 pt-8 pb-16 sm:px-8">
-          {/* VIEW 1: LIVE VOICE CALL */}
+          {/* VIEW 1: LIVE VOICE CALL — PURE VOICE SETUP */}
           {activeView === 'live-voice' && (
-            <div className="mx-auto max-w-[860px]">
-              <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-                <div>
-                  <div className="font-mono text-[10px] tracking-[0.16em] text-[#8f7455] uppercase">
-                    VOICE RECEPTION
-                  </div>
-                  <h1 className="my-1.5 font-serif text-3xl font-semibold tracking-tight text-[#252c2a] sm:text-4xl">
-                    Talk to Ava.
-                  </h1>
-                  <p className="text-[13.5px] text-[#77796f]">
-                    Speak naturally in English or Hindi to book, reschedule, or check clinic hours.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={starting}
-                  onClick={handleToggleCall}
-                  className={`inline-flex items-center gap-2 rounded-[9px] px-4 py-2.5 text-[13px] font-semibold text-[#fffdf8] transition-colors disabled:opacity-60 ${
-                    isConnected
-                      ? 'bg-[#9f493c] hover:bg-[#873c31]'
-                      : 'bg-[#405b48] hover:bg-[#324a39]'
-                  }`}
-                >
-                  <Mic className="h-4 w-4" />
-                  <span>
-                    {starting ? 'Connecting...' : isConnected ? 'End Call' : 'Start Voice Call'}
-                  </span>
-                </button>
-              </div>
-
+            <div className="mx-auto flex min-h-[calc(100vh-11rem)] max-w-[680px] flex-col items-center justify-center">
               {contextBanner && (
-                <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#405b48]/25 bg-[#dfe8dc] px-4 py-3">
+                <div className="mb-6 flex w-full items-center justify-between gap-3 rounded-xl border border-[#405b48]/25 bg-[#dfe8dc] px-4 py-3">
                   <div className="flex min-w-0 items-center gap-2.5">
                     <Calendar className="h-4 w-4 shrink-0 text-[#405b48]" />
                     <div className="min-w-0">
@@ -663,262 +761,299 @@ function ConsoleInner() {
                 </div>
               )}
 
-              <div className="grid gap-5">
-                {/* SIGNATURE SPEAKING CARD */}
-                <article className="rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
-                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                    <span className="font-mono text-[11px] tracking-[0.08em] text-[#77796f]">
-                      VOICE RECEPTION · ENGLISH &amp; HINDI
-                    </span>
-                    <span className="font-mono text-[11px] font-medium tracking-[0.08em] text-[#405b48]">
-                      {waveStateText}
-                    </span>
+              <article className="w-full rounded-[18px] border border-[#252c2a]/10 bg-[#fffdf8] p-6 shadow-[0_6px_24px_rgba(65,50,32,0.06)] sm:p-8">
+                <div className="mb-5 flex items-center justify-between gap-3">
+                  <div className="inline-flex items-center gap-2 font-mono text-[11px] font-medium tracking-[0.1em] text-[#405b48] uppercase">
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full ${
+                        statusMode === 'listening'
+                          ? 'bg-[#405b48]'
+                          : statusMode === 'connecting'
+                            ? 'animate-pulse-dot bg-[#c59557]'
+                            : statusMode === 'thinking'
+                              ? 'animate-pulse-dot bg-[#ad7558]'
+                              : statusMode === 'speaking'
+                                ? 'bg-[#c59557] shadow-[0_0_0_4px_rgba(197,149,87,0.24)]'
+                                : 'bg-[#a4a69d]'
+                      }`}
+                    />
+                    <span>{waveStateText}</span>
                   </div>
 
-                  <SignatureWaveform />
-
-                  {/* Latest Captions Pair */}
-                  <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <div className="min-h-[82px] rounded-[11px] border border-[#252c2a]/10 bg-[#f5f0e7] px-4 py-3.5">
-                      <div className="mb-1.5 font-mono text-[10px] tracking-[0.08em] text-[#77796f]">
-                        YOU (HINDI / ENGLISH)
-                      </div>
-                      <div className="text-[13.5px] leading-relaxed text-[#252c2a]">
-                        {latestCallerMsg
-                          ? `"${latestCallerMsg}"`
-                          : '"Kal shaam ke liye appointment book karna hai."'}
-                      </div>
-                    </div>
-                    <div className="min-h-[82px] rounded-[11px] border border-[#405b48]/20 bg-[#f4f7f2] px-4 py-3.5">
-                      <div className="mb-1.5 font-mono text-[10px] tracking-[0.08em] text-[#405b48]">
-                        AVA (RECEPTION)
-                      </div>
-                      <div className="text-[13.5px] leading-relaxed text-[#252c2a]">
-                        {latestAgentMsg
-                          ? `"${latestAgentMsg}"`
-                          : '"Namaste! Tap Start Voice Call or pick a question below — I\'m here to help."'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Controls Bar */}
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#252c2a]/10 pt-3.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => micToggle.toggle()}
-                        disabled={!isConnected || micToggle.pending}
-                        className={`inline-flex items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-                          !micToggle.enabled
-                            ? 'border-[#ad7558]/35 bg-[#f2e0d3] text-[#844c33]'
-                            : 'border-[#252c2a]/10 bg-[#fffdf8] text-[#252c2a] hover:bg-[#f5f0e7]'
-                        }`}
-                      >
-                        {micToggle.enabled ? (
-                          <Mic className="h-3.5 w-3.5" />
-                        ) : (
-                          <MicOff className="h-3.5 w-3.5" />
-                        )}
-                        <span>{micToggle.enabled ? 'Mute' : 'Unmute'}</span>
-                      </button>
-
-                      {audioDevices.length > 0 && (
-                        <select
-                          aria-label="Microphone device"
-                          value={activeDeviceId}
-                          onChange={(e) => setActiveMediaDevice(e.target.value)}
-                          className="max-w-[180px] truncate rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-2.5 py-1.5 text-xs text-[#252c2a] focus:border-[#889e86] focus:outline-none"
-                        >
-                          {audioDevices.map((d) => (
-                            <option key={d.deviceId} value={d.deviceId}>
-                              {d.label || `Mic ${d.deviceId.slice(0, 6)}`}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-
-                      <StartAudioFallback />
-                    </div>
-
+                  {isConnected && (
                     <button
                       type="button"
-                      disabled={starting}
                       onClick={handleToggleCall}
-                      className={`inline-flex items-center gap-1.5 rounded-[9px] px-4 py-2 text-[12.5px] font-semibold text-[#fffdf8] transition-colors disabled:opacity-60 ${
-                        isConnected
-                          ? 'bg-[#9f493c] hover:bg-[#873c31]'
-                          : 'bg-[#405b48] hover:bg-[#324a39]'
+                      className="rounded-[9px] bg-[#9f493c] px-3.5 py-1.5 text-xs font-semibold text-[#fffdf8] transition-colors hover:bg-[#873c31]"
+                    >
+                      End Call
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  role={!isConnected ? 'button' : undefined}
+                  tabIndex={!isConnected ? 0 : undefined}
+                  onClick={() => {
+                    if (!isConnected && !starting) {
+                      void startVoiceCall();
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (!isConnected && !starting && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      void startVoiceCall();
+                    }
+                  }}
+                  className={!isConnected && !starting ? 'cursor-pointer' : undefined}
+                >
+                  <SignatureWaveform />
+                </div>
+
+                {(latestCallerMsg || latestAgentMsg) && (
+                  <div className="mt-5 grid gap-2.5">
+                    {latestCallerMsg && (
+                      <div className="rounded-[11px] border border-[#252c2a]/10 bg-[#f5f0e7] px-4 py-3">
+                        <div className="mb-1 font-mono text-[10px] tracking-[0.08em] text-[#77796f]">
+                          YOU
+                        </div>
+                        <div className="text-[13.5px] leading-relaxed text-[#252c2a]">
+                          {latestCallerMsg}
+                        </div>
+                      </div>
+                    )}
+                    {latestAgentMsg && (
+                      <div className="rounded-[11px] border border-[#405b48]/20 bg-[#f4f7f2] px-4 py-3">
+                        <div className="mb-1 font-mono text-[10px] tracking-[0.08em] text-[#405b48]">
+                          VOICE ASSISTANT
+                        </div>
+                        <div className="text-[13.5px] leading-relaxed text-[#252c2a]">
+                          {latestAgentMsg}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Minimal Call Controls */}
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#252c2a]/10 pt-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => micToggle.toggle()}
+                      disabled={!isConnected || micToggle.pending}
+                      className={`inline-flex items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                        !micToggle.enabled
+                          ? 'border-[#ad7558]/35 bg-[#f2e0d3] text-[#844c33]'
+                          : 'border-[#252c2a]/10 bg-[#fffdf8] text-[#252c2a] hover:bg-[#f5f0e7]'
                       }`}
                     >
-                      <span>
-                        {starting ? 'Connecting...' : isConnected ? 'End Call' : 'Start Call'}
-                      </span>
+                      {micToggle.enabled ? (
+                        <Mic className="h-3.5 w-3.5" />
+                      ) : (
+                        <MicOff className="h-3.5 w-3.5" />
+                      )}
+                      <span>{micToggle.enabled ? 'Mute' : 'Unmute'}</span>
                     </button>
-                  </div>
-                </article>
 
-                {/* LIVE CONVERSATION & QUIET-ROOM BAR */}
-                <article className="rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
-                  <div className="mb-3.5 flex items-center justify-between gap-2">
-                    <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
-                      Live Conversation
-                    </h2>
+                    {audioDevices.length > 0 && (
+                      <select
+                        aria-label="Microphone device"
+                        value={activeDeviceId}
+                        onChange={(e) => setActiveMediaDevice(e.target.value)}
+                        className="max-w-[200px] truncate rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-2.5 py-1.5 text-xs text-[#252c2a] focus:border-[#889e86] focus:outline-none"
+                      >
+                        {audioDevices.map((d) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label || `Mic ${d.deviceId.slice(0, 6)}`}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <StartAudioFallback />
+                  </div>
+
+                  {!isConnected && !starting && (
+                    <button
+                      type="button"
+                      onClick={() => void startVoiceCall()}
+                      className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#405b48] px-3.5 py-1.5 text-xs font-semibold text-[#fffdf8] transition-colors hover:bg-[#324a39]"
+                    >
+                      <Mic className="h-3.5 w-3.5" />
+                      <span>Reconnect</span>
+                    </button>
+                  )}
+                </div>
+              </article>
+            </div>
+          )}
+
+          {/* VIEW 2: LIVE CONVERSATION (DEDICATED RAG CHAT PAGE) */}
+          {activeView === 'chat' && (
+            <div className="mx-auto max-w-[860px]">
+              <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <div className="font-mono text-[10px] tracking-[0.16em] text-[#8f7455] uppercase">
+                    VOICE MEMORY &amp; RAG
+                  </div>
+                  <h1 className="my-1.5 font-serif text-3xl font-semibold tracking-tight text-[#252c2a] sm:text-4xl">
+                    Live Conversation.
+                  </h1>
+                  <p className="text-[13.5px] text-[#77796f]">
+                    Ask questions grounded in your saved voice calls, upcoming bookings, and clinic
+                    knowledge base.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded-full border border-[#405b48]/20 bg-[#dfe8dc] px-3 py-1.5 font-mono text-[10.5px] font-semibold text-[#405b48]">
+                    {storedCalls.length} Saved Voice Call{storedCalls.length === 1 ? '' : 's'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => navigateView('live-voice')}
+                    className="inline-flex items-center gap-2 rounded-[9px] bg-[#405b48] px-4 py-2 text-[13px] font-semibold text-[#fffdf8] transition-colors hover:bg-[#324a39]"
+                  >
+                    <Mic className="h-4 w-4" />
+                    <span>{isConnected ? 'Back to Live Call' : 'Talk to Ava'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <article className="rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
+                <div className="mb-3.5 flex items-center justify-between gap-2">
+                  <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
+                    Conversation Feed
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    {isConnected && (
+                      <span className="rounded-full border border-[#405b48]/25 bg-[#dfe8dc] px-2.5 py-1 font-mono text-[10px] tracking-[0.05em] text-[#405b48] uppercase">
+                        Live Call Context Active
+                      </span>
+                    )}
                     <span className="rounded-full border border-[#252c2a]/10 bg-[#f5f0e7] px-2.5 py-1 font-mono text-[10px] tracking-[0.05em] text-[#77796f] uppercase">
-                      English &amp; Hindi
+                      Grounded RAG
                     </span>
                   </div>
+                </div>
 
-                  <div
-                    aria-live="polite"
-                    className="mb-4 flex max-h-[390px] min-h-[190px] flex-col gap-3.5 overflow-y-auto pr-1"
-                  >
-                    {messages.length === 0 ? (
-                      <div className="flex flex-col items-start gap-1.5">
-                        <span className="font-mono text-[10px] text-[#77796f]">AVA</span>
-                        <div className="max-w-[88%] rounded-xl border border-[#405b48]/15 bg-[#dfe8dc] px-4 py-3 text-[13.5px] leading-relaxed text-[#252c2a]">
-                          Namaste! Main Ava hoon. Tap Start Voice Call, try any quick phrase below,
-                          or type a message to book or check clinic hours.
-                        </div>
+                <div
+                  aria-live="polite"
+                  className="mb-4 flex max-h-[390px] min-h-[210px] flex-col gap-3.5 overflow-y-auto pr-1"
+                >
+                  {ragMessages.length === 0 ? (
+                    <div className="flex flex-col items-start gap-1.5">
+                      <span className="font-mono text-[10px] text-[#77796f]">AVA · RAG</span>
+                      <div className="max-w-[88%] rounded-xl border border-[#405b48]/15 bg-[#dfe8dc] px-4 py-3 text-[13.5px] leading-relaxed text-[#252c2a]">
+                        Namaste! Ask me anything about your past voice calls with Ava, your upcoming
+                        appointments, or clinic hours and services. Every answer cites the exact
+                        source it came from.
                       </div>
-                    ) : (
-                      messages.map((msg) => {
-                        const isCaller = msg.from?.isLocal ?? false;
-                        return (
+                    </div>
+                  ) : (
+                    ragMessages.map((msg) => {
+                      const isUser = msg.role === 'user';
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`flex flex-col gap-1.5 ${
+                            isUser ? 'items-end' : 'items-start'
+                          }`}
+                        >
+                          <span className="font-mono text-[10px] text-[#77796f]">
+                            {isUser ? 'YOU' : 'AVA · RAG'}
+                          </span>
                           <div
-                            key={msg.id}
-                            className={`flex flex-col gap-1.5 ${
-                              isCaller ? 'items-end' : 'items-start'
+                            className={`max-w-[88%] rounded-xl border px-4 py-3 text-[13.5px] leading-relaxed whitespace-pre-line text-[#252c2a] ${
+                              isUser
+                                ? 'border-[#ad7558]/20 bg-[#f2e0d3]'
+                                : 'border-[#405b48]/15 bg-[#dfe8dc]'
                             }`}
                           >
-                            <span className="font-mono text-[10px] text-[#77796f]">
-                              {isCaller ? 'YOU' : 'AVA'}
-                            </span>
-                            <div
-                              className={`max-w-[88%] rounded-xl border px-4 py-3 text-[13.5px] leading-relaxed text-[#252c2a] ${
-                                isCaller
-                                  ? 'border-[#ad7558]/20 bg-[#f2e0d3]'
-                                  : 'border-[#405b48]/15 bg-[#dfe8dc]'
-                              }`}
-                            >
-                              {msg.message}
-                            </div>
+                            {msg.text}
                           </div>
-                        );
-                      })
-                    )}
-
-                    {/* Tap-or-Speak Slot Pills from sbp.ui_events */}
-                    {inlineCards.slotsOffered && inlineCards.slotsOffered.slots.length > 0 && (
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        {inlineCards.slotsOffered.slots.map((slot) => (
-                          <button
-                            key={slot}
-                            type="button"
-                            onClick={() => ensureConnectedAndSend(`Please book the ${slot} slot`)}
-                            className="inline-flex items-center gap-1.5 rounded-full border border-[#405b48]/30 bg-[#fffdf8] px-3 py-1.5 text-xs font-semibold text-[#324a39] transition-all hover:-translate-y-0.5 hover:border-[#405b48] hover:bg-[#405b48] hover:text-[#fffdf8]"
-                          >
-                            <span>{slot}</span>
-                          </button>
-                        ))}
+                          {!isUser && msg.sources && msg.sources.length > 0 && (
+                            <div className="flex max-w-[88%] flex-wrap gap-1.5 pt-0.5">
+                              {msg.sources.map((src, idx) => (
+                                <span
+                                  key={`${msg.id}-src-${idx}`}
+                                  title={src.excerpt}
+                                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] ${
+                                    src.kind === 'call'
+                                      ? 'border-[#405b48]/25 bg-[#dfe8dc]/60 text-[#324a39]'
+                                      : src.kind === 'booking'
+                                        ? 'border-[#ad7558]/25 bg-[#f2e0d3]/70 text-[#7c462e]'
+                                        : 'border-[#252c2a]/10 bg-[#f5f0e7] text-[#8f7455]'
+                                  }`}
+                                >
+                                  {src.label}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                  {ragLoading && (
+                    <div className="flex flex-col items-start gap-1.5">
+                      <span className="font-mono text-[10px] text-[#77796f]">AVA · RAG</span>
+                      <div className="rounded-xl border border-[#405b48]/15 bg-[#dfe8dc] px-4 py-2.5 font-mono text-[12px] text-[#405b48]">
+                        Searching voice calls, bookings, and clinic records...
                       </div>
-                    )}
+                    </div>
+                  )}
+                </div>
 
-                    {/* Inline Booking Confirmation Card from sbp.ui_events */}
-                    {inlineCards.latestBooking && (
-                      <div className="w-full max-w-[440px] rounded-xl border border-[#405b48]/20 bg-[#fffdf8] p-4 shadow-sm">
-                        <div className="mb-2 flex items-center justify-between gap-2">
-                          <span className="font-mono text-[10.5px] text-[#77796f]">
-                            REF #{inlineCards.latestBooking.id}
-                          </span>
-                          <span className="rounded-full bg-[#dfe8dc] px-2.5 py-0.5 font-mono text-[10px] text-[#405b48] uppercase">
-                            {inlineCards.latestBooking.status}
-                          </span>
-                        </div>
-                        <div className="font-serif text-[17px] font-semibold text-[#252c2a]">
-                          {inlineCards.latestBooking.provider} — {inlineCards.latestBooking.service}
-                        </div>
-                        <div className="mt-1 font-mono text-[11.5px] text-[#405b48]">
-                          {formatFriendlyDate(inlineCards.latestBooking.date)} ·{' '}
-                          {inlineCards.latestBooking.time}
-                        </div>
-                        <div className="mt-3 flex flex-wrap gap-2 border-t border-[#252c2a]/10 pt-2.5">
-                          <button
-                            type="button"
-                            onClick={() => setActiveView('calendar')}
-                            className="rounded-[9px] border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 text-xs font-semibold text-[#324a39] hover:bg-[#d2e0ce]"
-                          >
-                            View in Calendar →
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => downloadIcs(inlineCards.latestBooking!)}
-                            className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
-                          >
-                            Add to Calendar (.ics)
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Calm Front-Desk Callback Card from sbp.ui_events */}
-                    {inlineCards.callbackRequested && (
-                      <div className="w-full max-w-[440px] rounded-xl border border-[#ad7558]/30 bg-[#f2e0d3] p-4">
-                        <div className="mb-1 flex items-center gap-2 text-[13.5px] font-bold text-[#7c462e]">
-                          <PhoneCall className="h-4 w-4" />
-                          <span>Front Desk Callback Requested</span>
-                        </div>
-                        <p className="text-[12.5px] leading-relaxed text-[#6b422d]">
-                          {inlineCards.callbackRequested.summary} (Ticket #
-                          {inlineCards.callbackRequested.ticket_id})
-                        </p>
-                      </div>
-                    )}
-
-                    <div ref={transcriptEndRef} />
-                  </div>
-
-                  {/* Quick-Try Chips */}
-                  <div className="mb-2 font-mono text-[10px] tracking-[0.1em] text-[#77796f] uppercase">
-                    Try Saying or Tap to Ask
-                  </div>
-                  <div className="mb-3.5 grid grid-cols-1 gap-2 md:grid-cols-2">
-                    {QUICK_PHRASES.map((item) => (
-                      <button
-                        key={item.q}
-                        type="button"
-                        onClick={() => ensureConnectedAndSend(item.q)}
-                        className="rounded-[10px] border border-[#252c2a]/10 bg-[#f5f0e7] px-3 py-2.5 text-left transition-colors hover:border-[#405b48]/35 hover:bg-[#efe7d8]"
-                      >
-                        <span className="block text-[12.5px] font-semibold text-[#252c2a]">
-                          &ldquo;{item.q}&rdquo;
-                        </span>
-                        <span className="mt-0.5 block font-mono text-[10px] text-[#405b48]">
-                          {item.sub}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Quiet-Room Text Bar */}
-                  <form onSubmit={handleChatSubmit} className="flex gap-2">
-                    <input
-                      type="text"
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      placeholder="In a quiet room? Type a message instead..."
-                      autoComplete="off"
-                      className="min-w-0 flex-1 rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] text-[#252c2a] focus:border-[#889e86] focus:outline-none"
-                    />
+                {/* Quick-Try RAG Prompts */}
+                <div className="mb-2 font-mono text-[10px] tracking-[0.1em] text-[#77796f] uppercase">
+                  Ask About Calls, Bookings, or Clinic Info
+                </div>
+                <div className="mb-3.5 grid grid-cols-1 gap-2 md:grid-cols-2">
+                  {CHAT_QUICK_PROMPTS.map((item) => (
                     <button
-                      type="submit"
-                      disabled={isSending || !chatInput.trim()}
-                      className="rounded-[9px] bg-[#405b48] px-4 py-2 text-[13px] font-semibold text-[#fffdf8] transition-colors hover:bg-[#324a39] disabled:opacity-55"
+                      key={item.q}
+                      type="button"
+                      disabled={ragLoading}
+                      onClick={() => void handleAskRagChat(item.q)}
+                      className="rounded-[10px] border border-[#252c2a]/10 bg-[#f5f0e7] px-3 py-2.5 text-left transition-colors hover:border-[#405b48]/35 hover:bg-[#efe7d8] disabled:opacity-60"
                     >
-                      Send
+                      <span className="block text-[12.5px] font-semibold text-[#252c2a]">
+                        &ldquo;{item.q}&rdquo;
+                      </span>
+                      <span className="mt-0.5 block font-mono text-[10px] text-[#405b48]">
+                        {item.sub}
+                      </span>
                     </button>
-                  </form>
-                </article>
-              </div>
+                  ))}
+                </div>
+
+                {/* RAG Query Input */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleAskRagChat();
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="text"
+                    value={ragQuery}
+                    onChange={(e) => setRagQuery(e.target.value)}
+                    placeholder="Ask about a past voice call, booking, or clinic info..."
+                    autoComplete="off"
+                    className="min-w-0 flex-1 rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] text-[#252c2a] focus:border-[#889e86] focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={ragLoading || !ragQuery.trim()}
+                    className="rounded-[9px] bg-[#405b48] px-4 py-2 text-[13px] font-semibold text-[#fffdf8] transition-colors hover:bg-[#324a39] disabled:opacity-55"
+                  >
+                    {ragLoading ? 'Asking...' : 'Ask'}
+                  </button>
+                </form>
+              </article>
             </div>
           )}
 
@@ -1208,7 +1343,7 @@ function ConsoleInner() {
                 <input
                   name="provider"
                   required
-                  defaultValue="Dr. Kavita Rao"
+                  placeholder="Specialist or provider name"
                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
                 />
               </label>
@@ -1354,7 +1489,12 @@ function ConsoleInner() {
   );
 }
 
-export function VoiceConsole({ tokenServerId, tokenEndpoint, agentName }: VoiceConsoleProps) {
+export function VoiceConsole({
+  tokenServerId,
+  tokenEndpoint,
+  agentName,
+  initialView = 'live-voice',
+}: VoiceConsoleProps) {
   const tokenSource = useMemo(
     () =>
       tokenServerId
@@ -1373,7 +1513,7 @@ export function VoiceConsole({ tokenServerId, tokenEndpoint, agentName }: VoiceC
   return (
     <SessionProvider session={session}>
       <AgentErrorWatcher />
-      <ConsoleInner />
+      <ConsoleInner initialView={initialView} />
       <RoomAudioRenderer />
     </SessionProvider>
   );

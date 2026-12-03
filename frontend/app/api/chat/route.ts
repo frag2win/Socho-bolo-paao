@@ -1,0 +1,332 @@
+import { NextResponse } from 'next/server';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+export const dynamic = 'force-dynamic';
+
+export interface StoredConversation {
+  session_id: string;
+  caller_id: string | null;
+  started_at: string;
+  ended_at: string;
+  duration_seconds: number;
+  summary: string;
+  transcript: string;
+  booked_event_ids: string;
+  created_at: string;
+}
+
+export interface ChatSource {
+  kind: 'call' | 'booking' | 'kb';
+  label: string;
+  excerpt: string;
+}
+
+interface RagChunk {
+  kind: 'call' | 'booking' | 'kb';
+  label: string;
+  text: string;
+  excerpt: string;
+}
+
+interface KbPayload {
+  business?: { name?: string; phone?: string; address?: string; description?: string };
+  hours?: Array<{ day?: string; open?: string; close?: string; closed?: boolean }>;
+  services?: Array<{
+    name?: string;
+    description?: string;
+    duration_minutes?: number;
+    price?: number;
+    currency?: string;
+  }>;
+  providers?: Array<{ name?: string; role?: string; bio?: string }>;
+  policies?: Array<{ title?: string; content?: string }>;
+}
+
+function getDbPath(): string {
+  const defaultPath = resolve(process.cwd(), '..', 'agent', 'data', 'socho_bolo_pao.db');
+  return process.env.DATABASE_PATH ? resolve(process.env.DATABASE_PATH) : defaultPath;
+}
+
+async function readSqliteData(): Promise<{
+  conversations: StoredConversation[];
+  bookings: Array<{
+    booking_id: string | null;
+    caller_name: string;
+    purpose: string;
+    start_at: string;
+    status: string | null;
+  }>;
+}> {
+  const dbPath = getDbPath();
+  if (!existsSync(dbPath)) {
+    return { conversations: [], bookings: [] };
+  }
+  try {
+    const sqliteMod = await import('node:sqlite');
+    const db = new sqliteMod.DatabaseSync(dbPath, { open: true, readOnly: true });
+    try {
+      let conversations: StoredConversation[] = [];
+      let bookings: Array<{
+        booking_id: string | null;
+        caller_name: string;
+        purpose: string;
+        start_at: string;
+        status: string | null;
+      }> = [];
+
+      try {
+        conversations = db
+          .prepare(
+            `SELECT session_id, caller_id, started_at, ended_at, duration_seconds,
+                    summary, transcript, booked_event_ids, created_at
+             FROM voice_conversations
+             ORDER BY created_at DESC
+             LIMIT 25`
+          )
+          .all() as unknown as StoredConversation[];
+      } catch {
+        conversations = [];
+      }
+
+      try {
+        bookings = db
+          .prepare(
+            `SELECT booking_id, caller_name, purpose, start_at, status
+             FROM scheduling_bookings
+             ORDER BY start_at ASC
+             LIMIT 25`
+          )
+          .all() as unknown as typeof bookings;
+      } catch {
+        bookings = [];
+      }
+
+      return { conversations, bookings };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return { conversations: [], bookings: [] };
+  }
+}
+
+function loadKbChunks(): RagChunk[] {
+  const kbPath = resolve(
+    process.cwd(),
+    '..',
+    'agent',
+    'app',
+    'infrastructure',
+    'knowledge',
+    'data',
+    'kb.json'
+  );
+  if (!existsSync(kbPath)) return [];
+
+  try {
+    const raw = JSON.parse(readFileSync(kbPath, 'utf-8')) as KbPayload;
+    const chunks: RagChunk[] = [];
+
+    if (raw.business) {
+      const text = `${raw.business.name || ''} — ${raw.business.description || ''} Address: ${raw.business.address || ''}. Phone: ${raw.business.phone || ''}.`;
+      chunks.push({ kind: 'kb', label: 'Clinic Info', text, excerpt: text });
+    }
+
+    if (Array.isArray(raw.hours)) {
+      const hoursLine = raw.hours
+        .map((h) => (h.closed ? `${h.day}: closed` : `${h.day}: ${h.open}–${h.close}`))
+        .join(', ');
+      const text = `Clinic opening hours and timings: ${hoursLine}`;
+      chunks.push({ kind: 'kb', label: 'Clinic Hours', text, excerpt: hoursLine });
+    }
+
+    if (Array.isArray(raw.services)) {
+      for (const svc of raw.services) {
+        const text = `Service ${svc.name}: ${svc.description || ''}. Duration ${svc.duration_minutes ?? 30} minutes. Price ${svc.price ?? ''} ${svc.currency ?? 'INR'}.`;
+        chunks.push({
+          kind: 'kb',
+          label: `Service · ${svc.name || 'General'}`,
+          text,
+          excerpt: text,
+        });
+      }
+    }
+
+    if (Array.isArray(raw.providers)) {
+      for (const p of raw.providers) {
+        const text = `Provider ${p.name} (${p.role || ''}): ${p.bio || ''}`;
+        chunks.push({
+          kind: 'kb',
+          label: `Doctor · ${p.name || 'Staff'}`,
+          text,
+          excerpt: text,
+        });
+      }
+    }
+
+    if (Array.isArray(raw.policies)) {
+      for (const pol of raw.policies) {
+        const text = `Policy ${pol.title || ''}: ${pol.content || ''}`;
+        chunks.push({
+          kind: 'kb',
+          label: `Policy · ${pol.title || 'Clinic'}`,
+          text,
+          excerpt: pol.content || text,
+        });
+      }
+    }
+
+    return chunks;
+  } catch {
+    return [];
+  }
+}
+
+function tokenize(text: string): string[] {
+  return text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+}
+
+function rankChunks(
+  query: string,
+  chunks: RagChunk[],
+  topK = 3
+): Array<RagChunk & { score: number }> {
+  const qTokens = tokenize(query);
+  if (!qTokens.length || !chunks.length) return [];
+
+  const docCounters = chunks.map((c) => {
+    const map = new Map<string, number>();
+    for (const tok of tokenize(`${c.label} ${c.text}`)) {
+      map.set(tok, (map.get(tok) ?? 0) + 1);
+    }
+    return map;
+  });
+
+  const df = new Map<string, number>();
+  for (const cnt of docCounters) {
+    for (const tok of cnt.keys()) {
+      df.set(tok, (df.get(tok) ?? 0) + 1);
+    }
+  }
+
+  const n = chunks.length;
+  const idf = (tok: string) => Math.log((1 + n) / (1 + (df.get(tok) ?? 0))) + 1;
+
+  const qCounts = new Map<string, number>();
+  for (const tok of qTokens) qCounts.set(tok, (qCounts.get(tok) ?? 0) + 1);
+
+  const qVec = new Map<string, number>();
+  let qNormSq = 0;
+  for (const [tok, c] of qCounts.entries()) {
+    const w = (1 + Math.log(c)) * idf(tok);
+    qVec.set(tok, w);
+    qNormSq += w * w;
+  }
+  const qNorm = Math.sqrt(qNormSq);
+  if (qNorm === 0) return [];
+
+  const scored: Array<RagChunk & { score: number }> = [];
+  chunks.forEach((chunk, idx) => {
+    const cnt = docCounters[idx];
+    let dot = 0;
+    let dNormSq = 0;
+    for (const [tok, c] of cnt.entries()) {
+      const w = (1 + Math.log(c)) * idf(tok);
+      dNormSq += w * w;
+      const qw = qVec.get(tok);
+      if (qw) dot += qw * w;
+    }
+    const dNorm = Math.sqrt(dNormSq);
+    if (dNorm === 0) return;
+    const score = dot / (qNorm * dNorm);
+    if (score > 0.08) {
+      scored.push({ ...chunk, score });
+    }
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, topK);
+}
+
+export async function GET() {
+  const { conversations } = await readSqliteData();
+  return NextResponse.json({
+    conversations: conversations.map((c) => ({
+      session_id: c.session_id,
+      started_at: c.started_at,
+      duration_seconds: c.duration_seconds,
+      summary: c.summary,
+      transcript: c.transcript,
+    })),
+  });
+}
+
+export async function POST(req: Request) {
+  try {
+    const body = (await req.json()) as {
+      query?: string;
+      liveTranscript?: Array<{ role: string; text: string }>;
+    };
+    const query = (body.query || '').trim();
+    if (!query) {
+      return NextResponse.json({ error: 'Query is required.' }, { status: 400 });
+    }
+
+    const { conversations, bookings } = await readSqliteData();
+    const chunks: RagChunk[] = [];
+
+    if (Array.isArray(body.liveTranscript) && body.liveTranscript.length > 0) {
+      const liveText = body.liveTranscript.map((m) => `${m.role}: ${m.text}`).join('\n');
+      chunks.push({
+        kind: 'call',
+        label: 'Current Voice Call',
+        text: `current live voice call transcript\n${liveText}`,
+        excerpt: liveText.slice(-320),
+      });
+    }
+
+    for (const c of conversations) {
+      const dateLabel = c.started_at ? c.started_at.slice(0, 10) : 'Recent';
+      chunks.push({
+        kind: 'call',
+        label: `Voice Call · ${dateLabel}`,
+        text: `voice call summary transcript ${c.summary}\n${c.transcript}`,
+        excerpt: c.summary || c.transcript.slice(0, 260),
+      });
+    }
+
+    for (const b of bookings) {
+      const text = `Appointment ${b.booking_id || ''} for ${b.caller_name}: ${b.purpose} on ${b.start_at} (${b.status || 'confirmed'}).`;
+      chunks.push({
+        kind: 'booking',
+        label: `Booking · ${b.booking_id || b.purpose}`,
+        text,
+        excerpt: text,
+      });
+    }
+
+    chunks.push(...loadKbChunks());
+
+    const matches = rankChunks(query, chunks, 3);
+
+    if (matches.length === 0) {
+      return NextResponse.json({
+        answer:
+          "I couldn't find matching details in your past voice calls, bookings, or clinic records. Try asking about a recent call, your appointments, or clinic hours and services.",
+        sources: [] satisfies ChatSource[],
+      });
+    }
+
+    const answer = matches.map((m) => m.excerpt.trim()).join('\n\n');
+    const sources: ChatSource[] = matches.map((m) => ({
+      kind: m.kind,
+      label: m.label,
+      excerpt: m.excerpt,
+    }));
+
+    return NextResponse.json({ answer, sources });
+  } catch {
+    return NextResponse.json({ error: 'Unable to process chat request.' }, { status: 500 });
+  }
+}
