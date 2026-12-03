@@ -5,8 +5,10 @@ from __future__ import annotations
 from app.contracts.context import RequestContext
 from app.core.config import McpSettings, Settings
 from app.dependencies.container import ServiceContainer
+from app.infrastructure.observability.cost_logger import CostLogger
 from app.voice.agent import Scheduler
 from app.voice.orchestrator import VoiceOrchestrator
+from app.voice.session import log_session_usage
 
 
 def test_voice_provider_defaults_to_zero_cost_stack():
@@ -109,3 +111,11 @@ def test_scheduler_attaches_mcp_at_composition_boundary(test_container: ServiceC
     scheduler.attach_mcp_toolset(McpSettings(enabled=True, server_url="http://localhost:8001/mcp"))
     assert scheduler.mcp_enabled is True
     assert scheduler._new_context().locale == "en"
+
+
+def test_log_session_usage_records_stt_llm_tts(caplog):
+    settings = Settings()
+    cost_logger = CostLogger()
+    with caplog.at_level("INFO"):
+        log_session_usage(cost_logger, settings)
+    assert caplog.text.count("AI usage recorded") == 3

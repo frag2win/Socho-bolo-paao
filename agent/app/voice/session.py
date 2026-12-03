@@ -13,6 +13,7 @@ from app.contracts.context import RequestContext
 from app.core.config import Settings
 from app.core.logging import get_logger, set_correlation_ids
 from app.dependencies.container import ServiceContainer
+from app.infrastructure.observability.cost_logger import CostLogger
 from app.voice.agent import Scheduler, extract_transcript, summarize_call
 from app.voice.orchestrator import VoiceOrchestrator
 
@@ -31,10 +32,30 @@ async def _end_after_time_limit(
     await ctx.delete_room()
 
 
+def _split_provider_model(model_id: str) -> tuple[str, str]:
+    """Split 'provider/model' into (provider, model), defaulting provider to 'livekit'."""
+    if "/" in model_id:
+        provider, model = model_id.split("/", 1)
+        return provider.strip() or "livekit", model.strip() or model_id
+    return "livekit", model_id
+
+
+def log_session_usage(cost_logger: CostLogger, settings: Settings) -> None:
+    """Record configured STT, LLM, and TTS usage entries at call shutdown."""
+    for model_id in (
+        settings.voice.stt_model,
+        settings.voice.llm_model,
+        settings.voice.tts_model,
+    ):
+        provider, model = _split_provider_model(model_id)
+        cost_logger.log_usage(provider=provider, model=model)
+
+
 def create_agent_server(settings: Settings, services: ServiceContainer) -> AgentServer:
     """Create and configure the LiveKit AgentServer with injected services."""
     server = AgentServer()
     orchestrator = VoiceOrchestrator(services)
+    cost_logger = CostLogger()
 
     @server.rtc_session(agent_name=settings.livekit.agent_name)
     async def entrypoint(ctx: agents.JobContext) -> None:
@@ -65,6 +86,7 @@ def create_agent_server(settings: Settings, services: ServiceContainer) -> Agent
 
         async def _on_shutdown() -> None:
             timer.cancel()
+            log_session_usage(cost_logger, settings)
             transcript = extract_transcript(session)
             if not transcript:
                 return
