@@ -76,7 +76,8 @@ export async function GET() {
     return NextResponse.json({
       handoffs: [] satisfies HandoffItem[],
       humanAgentOnline,
-      fallbackMessage: 'All human agents are currently offline. Callback tickets are queued for follow-up.',
+      fallbackMessage:
+        'All human agents are currently offline. Callback tickets are queued for follow-up.',
     });
   }
 }
