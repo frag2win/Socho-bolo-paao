@@ -33,8 +33,8 @@ let lastSweepMs = 0;
 
 function allowCall(ip: string): boolean {
   const now = Date.now();
-  // Sweep expired IP entries periodically (O(1) on normal requests)
-  if (now - lastSweepMs > 60_000 || callsByIp.size > 200) {
+  // Sweep expired IP entries periodically (cooldown prevents O(U) hot-loop above 200 IPs)
+  if (now - lastSweepMs > 60_000 || (callsByIp.size > 200 && now - lastSweepMs > 5_000)) {
     lastSweepMs = now;
     for (const [key, timestamps] of callsByIp.entries()) {
       const active = timestamps.filter((t) => now - t < HOUR_MS);

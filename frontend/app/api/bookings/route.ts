@@ -42,6 +42,9 @@ function getTimeZoneOffset(
       timeZoneName: 'shortOffset',
     }).formatToParts(refDate);
     const tzName = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT+5:30';
+    if (tzName === 'GMT' || tzName === 'UTC') {
+      return { offsetStr: '+00:00', offsetMinutes: 0 };
+    }
     const m = tzName.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
     if (!m) return { offsetStr: '+05:30', offsetMinutes: 330 };
     const sign = m[1] === '-' ? -1 : 1;
@@ -96,7 +99,8 @@ export async function GET() {
           .prepare(
             `SELECT booking_id, caller_name, provider, purpose, start_at, status
              FROM scheduling_bookings
-             ORDER BY start_at ASC`
+             ORDER BY start_at ASC
+             LIMIT 200`
           )
           .all() as unknown as SqliteBookingRow[];
       } catch {
@@ -104,7 +108,8 @@ export async function GET() {
           .prepare(
             `SELECT booking_id, caller_name, purpose, start_at, status
              FROM scheduling_bookings
-             ORDER BY start_at ASC`
+             ORDER BY start_at ASC
+             LIMIT 200`
           )
           .all() as unknown as SqliteBookingRow[];
       }
@@ -146,6 +151,12 @@ export async function POST(req: Request) {
   const bookingId = `bkg-${randomUUID().slice(0, 12)}`;
   const providerName = body.provider?.trim() || 'Dr. Anil Sharma';
   const callerName = body.patientName?.trim() || 'Walk-in Patient';
+  const callerId = body.phone?.trim() || callerName;
+  const cleanedCaller = callerId.trim().toLowerCase().replace(/[\s-]/g, '').replace(/^\++/, '');
+  const callerIdNorm =
+    /^\d+$/.test(cleanedCaller) && cleanedCaller.length >= 10
+      ? cleanedCaller.slice(-10)
+      : cleanedCaller;
   const purpose = body.service?.trim() || 'Dental Checkup';
   const { startIso, endIso } = toIsoStartEnd(body.date, body.time);
   const nowIso = new Date().toISOString();
@@ -154,6 +165,7 @@ export async function POST(req: Request) {
   const saved = await withSqliteDb(
     false,
     (db) => {
+      db.exec('BEGIN IMMEDIATE');
       try {
         try {
           const overlap = db
@@ -165,19 +177,21 @@ export async function POST(req: Request) {
             .get(providerName, endIso, startIso);
           if (overlap) {
             conflict = true;
+            db.exec('ROLLBACK');
             return false;
           }
           db.prepare(
             `INSERT INTO scheduling_bookings (
-              booking_id, idempotency_key, request_id, event_id, caller_id,
+              booking_id, idempotency_key, request_id, event_id, caller_id, caller_id_norm,
               caller_name, provider, purpose, start_at, end_at, attendee_email, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
           ).run(
             bookingId,
             bookingId,
             bookingId,
             `local-${bookingId}`,
-            body.phone?.trim() || callerName,
+            callerId,
+            callerIdNorm,
             callerName,
             providerName,
             purpose,
@@ -188,7 +202,10 @@ export async function POST(req: Request) {
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : '';
-          if (msg.includes('no column named provider')) {
+          if (
+            msg.includes('no column named provider') ||
+            msg.includes('no column named caller_id_norm')
+          ) {
             const overlap = db
               .prepare(
                 `SELECT 1 FROM scheduling_bookings
@@ -198,6 +215,7 @@ export async function POST(req: Request) {
               .get(endIso, startIso);
             if (overlap) {
               conflict = true;
+              db.exec('ROLLBACK');
               return false;
             }
             db.prepare(
@@ -210,7 +228,7 @@ export async function POST(req: Request) {
               bookingId,
               bookingId,
               `local-${bookingId}`,
-              body.phone?.trim() || callerName,
+              callerId,
               callerName,
               purpose,
               startIso,
@@ -222,8 +240,14 @@ export async function POST(req: Request) {
             throw err;
           }
         }
+        db.exec('COMMIT');
         return true;
       } catch {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
         conflict = true;
         return false;
       }
@@ -273,16 +297,19 @@ export async function PATCH(req: Request) {
   const updated = await withSqliteDb(
     false,
     (db) => {
+      db.exec('BEGIN IMMEDIATE');
       try {
         const existing = db
           .prepare(`SELECT status, provider FROM scheduling_bookings WHERE booking_id = ?`)
           .get(body.id as string) as { status?: string; provider?: string } | undefined;
         if (!existing) {
           changes = 0;
+          db.exec('COMMIT');
           return true;
         }
         if (existing.status === 'cancelled') {
           cancelledError = true;
+          db.exec('ROLLBACK');
           return false;
         }
         if (body.date && body.time) {
@@ -297,6 +324,7 @@ export async function PATCH(req: Request) {
             .get(body.id as string, curProvider, endIso, startIso);
           if (overlap) {
             conflict = true;
+            db.exec('ROLLBACK');
             return false;
           }
           const res = db
@@ -315,8 +343,14 @@ export async function PATCH(req: Request) {
             .run(body.status.toLowerCase(), body.id as string);
           changes = Number(res.changes ?? 0);
         }
+        db.exec('COMMIT');
         return true;
       } catch {
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
         conflict = true;
         return false;
       }

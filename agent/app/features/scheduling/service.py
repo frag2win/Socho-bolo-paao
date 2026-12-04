@@ -59,22 +59,29 @@ class DefaultSchedulingService:
         exclude_interval: tuple[datetime, datetime] | None = None,
     ) -> list[tuple[datetime, datetime]]:
         busy: list[tuple[datetime, datetime]] = []
-        if (
-            self._repository is not None
-            and getattr(self._calendar, "_repository", None) is not self._repository
-        ):
+        if self._repository is not None:
             try:
                 busy.extend(self._repository.busy_intervals(start, end, provider=provider))
             except TypeError:
                 busy.extend(self._repository.busy_intervals(start, end))
-        if self._calendar is not None:
+        if self._calendar is not None and not (
+            self._repository is not None
+            and getattr(self._calendar, "_repository", None) is self._repository
+        ):
             busy.extend(self._calendar.busy_intervals(start, end))
         if exclude_interval is not None:
             ex_s, ex_e = exclude_interval
             busy = [(b0, b1) for b0, b1 in busy if not (b0 == ex_s and b1 == ex_e)]
         return busy
 
-    def _alternatives(self, day: date, duration: timedelta, *, limit: int = 3) -> list[datetime]:
+    def _alternatives(
+        self,
+        day: date,
+        duration: timedelta,
+        *,
+        provider: str | None = None,
+        limit: int = 3,
+    ) -> list[datetime]:
         now = self._now_fn(self._tz)
         windows: list[tuple[datetime, datetime]] = []
         for offset in range(7):
@@ -90,7 +97,7 @@ class DefaultSchedulingService:
         if not windows:
             return []
 
-        all_busy = self._combined_busy_intervals(windows[0][0], windows[-1][1])
+        all_busy = self._combined_busy_intervals(windows[0][0], windows[-1][1], provider=provider)
         found: list[datetime] = []
         for w_start, w_end in windows:
             found.extend(
@@ -134,7 +141,7 @@ class DefaultSchedulingService:
             )
             slots = (
                 free_slots(
-                    self._combined_busy_intervals(*window),
+                    self._combined_busy_intervals(*window, provider=provider),
                     *window,
                     duration,
                     slot_step=self._slot_step,
@@ -152,7 +159,7 @@ class DefaultSchedulingService:
                         ranges.append(hm(first) if first == prev else f"{hm(first)} to {hm(prev)}")
                         first = cur  # type: ignore[assignment]
                 return True, f"Open start times on {d:%A %B} {d.day}: " + ", ".join(ranges), None
-            alts = self._alternatives(d, duration, limit=5)
+            alts = self._alternatives(d, duration, provider=provider, limit=5)
             msg = (
                 "No open times that day. Next open times: "
                 + "; ".join(format_slot(s) for s in alts)
@@ -188,7 +195,7 @@ class DefaultSchedulingService:
         else:
             reason = "That time is already booked."
 
-        alts = self._alternatives(d, duration)
+        alts = self._alternatives(d, duration, provider=provider)
         return (
             False,
             f"{reason} Nearest open times: " + "; ".join(format_slot(s) for s in alts),
@@ -237,6 +244,7 @@ class DefaultSchedulingService:
                 alts = self._alternatives(
                     parsed_day,
                     timedelta(minutes=request.duration_minutes),
+                    provider=request.provider,
                     limit=4,
                 )
                 offered_slots = [
@@ -525,19 +533,18 @@ class DefaultSchedulingService:
             )
 
         try:
-            if (
-                self._calendar is not None
-                and current.get("event_id")
-                and current.get("status") != "cancelled"
-            ):
-                ev_id = str(current["event_id"])
-                if not ev_id.startswith("local-"):
-                    self._calendar.delete_event(ev_id)
-
             cancelled = self._repository.cancel_booking(
                 booking_id=request.booking_id,
                 reason=request.reason,
             )
+            if (
+                self._calendar is not None
+                and current.get("event_id")
+                and not bool(cancelled.get("_already_cancelled", False))
+            ):
+                ev_id = str(current["event_id"])
+                if not ev_id.startswith("local-"):
+                    self._calendar.delete_event(ev_id)
             return ToolResult.success(
                 {
                     "booking_id": cancelled["booking_id"],
