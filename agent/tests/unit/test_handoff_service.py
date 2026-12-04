@@ -30,11 +30,11 @@ def test_handoff_request_is_persisted(sqlite_db: SQLiteDatabase, unverified_ctx:
     result = service.request_handoff(unverified_ctx, request)
 
     assert result.ok is True
-    assert result.data == {
-        "ticket_id": "handoff-1",
-        "status": "queued",
-        "message": "A team member will follow up shortly.",
-    }
+    assert result.data is not None
+    assert result.data["ticket_id"] == "handoff-1"
+    assert result.data["status"] == "queued"
+    assert result.data["human_online"] is False
+    assert "offline" in result.data["message"].lower()
     with sqlite_db.connection() as conn:
         row = conn.execute(
             "SELECT * FROM handoff_requests WHERE request_id = ?",

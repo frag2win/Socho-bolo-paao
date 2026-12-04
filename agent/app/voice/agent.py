@@ -161,6 +161,7 @@ class Scheduler(Agent):
         date: str,
         time: str | None = None,
         duration_minutes: int = 30,
+        provider: str | None = None,
     ) -> str:
         """Check whether a time is free, or list open times on a day.
 
@@ -168,6 +169,7 @@ class Scheduler(Agent):
             date: Day in YYYY-MM-DD format.
             time: Start time in 24-hour HH:MM format. Omit to list open times that day.
             duration_minutes: Appointment length in minutes.
+            provider: Optional provider name (e.g. 'Dr. Anil Sharma' or 'Priya Rao').
         """
         req_ctx = self._new_context()
         self._orchestrator.update_booking_draft(
@@ -188,7 +190,7 @@ class Scheduler(Agent):
                 {
                     "type": "slots_offered",
                     "date": date,
-                    "provider": "Dr. Anil Sharma",
+                    "provider": provider or "Dr. Anil Sharma",
                     "slots": [
                         str(s.get("time") or s.get("label") or "") for s in result.data["slots"]
                     ],
@@ -210,6 +212,7 @@ class Scheduler(Agent):
         duration_minutes: int = 30,
         email: str | None = None,
         phone: str | None = None,
+        provider: str | None = None,
     ) -> str:
         """Create the calendar event. Only call after the caller has explicitly confirmed all details.
 
@@ -221,6 +224,7 @@ class Scheduler(Agent):
             duration_minutes: Appointment length in minutes.
             email: Caller's email for a calendar invite, if they gave one.
             phone: Caller's phone number (stored as caller_id for future lookup/reschedule/cancel).
+            provider: Optional provider name (e.g. 'Dr. Anil Sharma' or 'Priya Rao').
         """
         state = self._orchestrator.get_state(self._session_id)
         if phone and phone.strip():
@@ -259,7 +263,7 @@ class Scheduler(Agent):
                     "action": "created",
                     "booking": {
                         "id": str(result.data.get("booking_id") or result.data.get("event_id", "")),
-                        "provider": name,
+                        "provider": provider or name,
                         "service": purpose,
                         "date": date,
                         "time": time,

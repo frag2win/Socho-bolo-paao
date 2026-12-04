@@ -409,6 +409,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
             summary: event.summary,
           },
         }));
+        setHandoffInfo((prev) => ({ ...prev, count: prev.count + 1 }));
         toast('Front desk callback requested.');
       }
     } catch {
@@ -1389,16 +1390,20 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                                 <button
                                   type="button"
                                   onClick={async () => {
+                                    const res = await fetch('/api/bookings', {
+                                      method: 'DELETE',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ id: b.id }),
+                                    }).catch(() => null);
+                                    if (!res || !res.ok) {
+                                      toast.error('Failed to cancel appointment.');
+                                      return;
+                                    }
                                     setBookings((prev) =>
                                       prev.map((x) =>
                                         x.id === b.id ? { ...x, status: 'Cancelled' } : x
                                       )
                                     );
-                                    await fetch('/api/bookings', {
-                                      method: 'DELETE',
-                                      headers: { 'Content-Type': 'application/json' },
-                                      body: JSON.stringify({ id: b.id }),
-                                    }).catch(() => {});
                                     toast(`Cancelled appointment with ${b.provider}.`);
                                   }}
                                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
@@ -1463,16 +1468,12 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ provider, service, date, time }),
                 }).catch(() => null);
-                const data = res && res.ok ? await res.json().catch(() => null) : null;
-                const newItem: BookingItem = data?.booking ?? {
-                  id: `APT-${4090 + bookings.length}`,
-                  provider,
-                  service,
-                  date,
-                  time,
-                  status: 'Confirmed',
-                  note,
-                };
+                const data = res ? await res.json().catch(() => null) : null;
+                if (!res || !res.ok || !data?.booking) {
+                  toast.error(data?.error || 'Could not save appointment.');
+                  return;
+                }
+                const newItem: BookingItem = data.booking;
                 setBookings((prev) => [newItem, ...prev]);
                 setAddModalOpen(false);
                 toast(`Appointment confirmed with ${provider}.`);
@@ -1574,14 +1575,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                 const fd = new FormData(e.currentTarget);
                 const newDate = String(fd.get('date') || '');
                 const newTime = String(fd.get('time') || '').trim();
-                setBookings((prev) =>
-                  prev.map((x) =>
-                    x.id === rescheduleTarget.id
-                      ? { ...x, date: newDate, time: newTime, status: 'Rescheduled' }
-                      : x
-                  )
-                );
-                await fetch('/api/bookings', {
+                const res = await fetch('/api/bookings', {
                   method: 'PATCH',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
@@ -1590,7 +1584,18 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                     time: newTime,
                     status: 'Rescheduled',
                   }),
-                }).catch(() => {});
+                }).catch(() => null);
+                if (!res || !res.ok) {
+                  toast.error('Failed to reschedule appointment.');
+                  return;
+                }
+                setBookings((prev) =>
+                  prev.map((x) =>
+                    x.id === rescheduleTarget.id
+                      ? { ...x, date: newDate, time: newTime, status: 'Rescheduled' }
+                      : x
+                  )
+                );
                 toast(`Rescheduled ${rescheduleTarget.provider} to ${newTime}.`);
                 setRescheduleTarget(null);
               }}

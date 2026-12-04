@@ -55,7 +55,7 @@ class DefaultSchedulingService:
         busy: list[tuple[datetime, datetime]] = []
         if (
             self._repository is not None
-            and getattr(self._calendar, "_repo", None) is not self._repository
+            and getattr(self._calendar, "_repository", None) is not self._repository
         ):
             busy.extend(self._repository.busy_intervals(start, end))
         if self._calendar is not None:

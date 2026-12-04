@@ -156,6 +156,18 @@ function loadKbChunks(): RagChunk[] {
       }
     }
 
+    if (Array.isArray(raw.faqs)) {
+      for (const faq of raw.faqs) {
+        const text = `FAQ: ${faq.question || ''} ${faq.answer || ''}`.trim();
+        chunks.push({
+          kind: 'kb',
+          label: `FAQ · ${faq.question || 'Clinic'}`,
+          text,
+          excerpt: faq.answer || text,
+        });
+      }
+    }
+
     return chunks;
   } catch {
     return [];

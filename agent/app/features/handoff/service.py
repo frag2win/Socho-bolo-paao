@@ -1,5 +1,7 @@
 """Human handoff service implementations."""
 
+import os
+
 from app.contracts.common import ToolResult
 from app.contracts.context import RequestContext
 from app.contracts.handoff import HandoffRequest
@@ -26,11 +28,18 @@ class SQLiteHandoffService:
             )
             return ToolResult.from_exception(exc)
 
+        human_online = os.getenv("HUMAN_AGENT_ONLINE", "false").lower() in ("1", "true", "yes")
+        msg = (
+            "I'm connecting you to an available team member now."
+            if human_online
+            else "All human agents are currently offline, so I've queued a callback ticket and a team member will follow up shortly."
+        )
         return ToolResult.success(
             {
                 "ticket_id": f"handoff-{request_id}",
                 "status": "queued",
-                "message": "A team member will follow up shortly.",
+                "human_online": human_online,
+                "message": msg,
             }
         )
 

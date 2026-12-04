@@ -46,11 +46,12 @@ function toIsoStartEnd(dateStr: string, timeStr: string, durationMinutes = 30) {
       minutes = Number(hm[2]);
     }
   }
-  const hh = String(hours).padStart(2, '0');
-  const mm = String(minutes).padStart(2, '0');
-  const startIso = `${dateStr}T${hh}:${mm}:00+05:30`;
-  const endDate = new Date(new Date(startIso).getTime() + durationMinutes * 60_000);
-  const endIso = Number.isNaN(endDate.getTime()) ? startIso : endDate.toISOString();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const startIso = `${dateStr}T${pad(hours)}:${pad(minutes)}:00+05:30`;
+  const totalEndMinutes = hours * 60 + minutes + durationMinutes;
+  const endH = Math.floor(totalEndMinutes / 60) % 24;
+  const endM = totalEndMinutes % 60;
+  const endIso = `${dateStr}T${pad(endH)}:${pad(endM)}:00+05:30`;
   return { startIso, endIso };
 }
 
@@ -87,6 +88,7 @@ export async function GET() {
 export async function POST(req: Request) {
   const body = (await req.json().catch(() => ({}))) as {
     provider?: string;
+    patientName?: string;
     service?: string;
     date?: string;
     time?: string;
@@ -96,40 +98,54 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'date and time are required' }, { status: 400 });
   }
   const bookingId = `bkg-${randomUUID().slice(0, 12)}`;
-  const callerName = body.provider?.trim() || 'Dr. Anil Sharma';
+  const providerName = body.provider?.trim() || 'Dr. Anil Sharma';
+  const callerName = body.patientName?.trim() || 'Walk-in Patient';
   const purpose = body.service?.trim() || 'Dental Checkup';
   const { startIso, endIso } = toIsoStartEnd(body.date, body.time);
   const nowIso = new Date().toISOString();
 
+  let conflict = false;
   const saved = await withSqliteDb(
     false,
     (db) => {
-      db.prepare(
-        `INSERT INTO scheduling_bookings (
-          booking_id, idempotency_key, request_id, event_id, caller_id,
-          caller_name, purpose, start_at, end_at, attendee_email, status, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
-      ).run(
-        bookingId,
-        bookingId,
-        bookingId,
-        `local-${bookingId}`,
-        body.phone?.trim() || callerName,
-        callerName,
-        purpose,
-        startIso,
-        endIso,
-        null,
-        nowIso
-      );
-      return true;
+      try {
+        db.prepare(
+          `INSERT INTO scheduling_bookings (
+            booking_id, idempotency_key, request_id, event_id, caller_id,
+            caller_name, purpose, start_at, end_at, attendee_email, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+        ).run(
+          bookingId,
+          bookingId,
+          bookingId,
+          `local-${bookingId}`,
+          body.phone?.trim() || callerName,
+          callerName,
+          purpose,
+          startIso,
+          endIso,
+          null,
+          nowIso
+        );
+        return true;
+      } catch {
+        conflict = true;
+        return false;
+      }
     },
     false
   );
 
+  if (conflict) {
+    return NextResponse.json(
+      { error: 'That time slot is already booked or conflicts with an existing booking.' },
+      { status: 409 }
+    );
+  }
+
   const item: BookingItem = {
     id: bookingId,
-    provider: callerName,
+    provider: providerName,
     service: purpose,
     date: body.date,
     time: formatIsoTime(startIso),
