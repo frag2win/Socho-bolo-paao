@@ -117,7 +117,7 @@ function loadKbChunks(): RagChunk[] {
     const chunks: RagChunk[] = [];
 
     if (raw.business) {
-      const text = `${raw.business.name || ''} — ${raw.business.description || ''} Address: ${raw.business.address || ''}. Phone: ${raw.business.phone || ''}.`;
+      const text = `${raw.business.name || ''} — ${raw.business.description || ''} Address and location: ${raw.business.address || ''}. Phone: ${raw.business.phone || ''}.`;
       chunks.push({ kind: 'kb', label: 'Clinic Info', text, excerpt: text });
     }
 
@@ -192,8 +192,65 @@ function loadKbChunks(): RagChunk[] {
   }
 }
 
+const STOPWORDS = new Set([
+  'a',
+  'an',
+  'and',
+  'are',
+  'at',
+  'be',
+  'can',
+  'could',
+  'did',
+  'do',
+  'does',
+  'for',
+  'from',
+  'had',
+  'has',
+  'have',
+  'i',
+  'in',
+  'is',
+  'it',
+  'me',
+  'my',
+  'of',
+  'on',
+  'or',
+  'our',
+  'should',
+  'tell',
+  'that',
+  'the',
+  'their',
+  'there',
+  'this',
+  'to',
+  'was',
+  'we',
+  'were',
+  'what',
+  'when',
+  'where',
+  'which',
+  'who',
+  'with',
+  'would',
+  'you',
+  'your',
+]);
+
 function tokenize(text: string): string[] {
-  return text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const raw = text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const out: string[] = [];
+  for (const tok of raw) {
+    if (STOPWORDS.has(tok) || tok.length <= 1) continue;
+    const norm =
+      tok.length > 4 && tok.endsWith('s') && !tok.endsWith('ss') ? tok.slice(0, -1) : tok;
+    out.push(norm);
+  }
+  return out;
 }
 
 function rankChunks(
@@ -307,7 +364,7 @@ export async function POST(req: Request) {
     }
 
     for (const b of bookings) {
-      const text = `Appointment ${b.booking_id || ''} for ${b.caller_name}: ${b.purpose} on ${b.start_at} (${b.status || 'confirmed'}).`;
+      const text = `Upcoming scheduled appointment booking ${b.booking_id || ''} for ${b.caller_name}: ${b.purpose} on ${b.start_at} (${b.status || 'confirmed'}).`;
       chunks.push({
         kind: 'booking',
         label: `Booking · ${b.booking_id || b.purpose}`,
