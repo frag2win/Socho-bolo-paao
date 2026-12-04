@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import type { BookingItem, BookingStatus } from '@/lib/bookings';
+import {
+  createGoogleCalendarEvent,
+  deleteGoogleCalendarEvent,
+  patchGoogleCalendarEvent,
+} from '@/lib/google-calendar';
 import { getDbPath, withSqliteDb } from '@/lib/server-db';
 
 export const dynamic = 'force-dynamic';
@@ -58,6 +63,30 @@ function getTimeZoneOffset(
   } catch {
     return { offsetStr: '+05:30', offsetMinutes: 330 };
   }
+}
+
+const ALLOWED_STATUSES = new Set(['confirmed', 'rescheduled', 'cancelled']);
+
+function isValidDateStr(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) return false;
+  return !Number.isNaN(Date.parse(`${value.trim()}T12:00:00Z`));
+}
+
+function isValidTimeStr(value: string): boolean {
+  const trimmed = value.trim();
+  const ampm = trimmed.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+  if (ampm) {
+    const h = Number(ampm[1]);
+    const m = Number(ampm[2]);
+    return h >= 1 && h <= 12 && m >= 0 && m <= 59;
+  }
+  const hm = trimmed.match(/^(\d{1,2}):(\d{2})$/);
+  if (hm) {
+    const h = Number(hm[1]);
+    const m = Number(hm[2]);
+    return h >= 0 && h <= 23 && m >= 0 && m <= 59;
+  }
+  return false;
 }
 
 function toIsoStartEnd(dateStr: string, timeStr: string, durationMinutes = 30) {
@@ -143,6 +172,9 @@ export async function POST(req: Request) {
   };
   if (!body.date || !body.time) {
     return NextResponse.json({ error: 'date and time are required' }, { status: 400 });
+  }
+  if (!isValidDateStr(body.date) || !isValidTimeStr(body.time)) {
+    return NextResponse.json({ error: 'Invalid date or time format' }, { status: 400 });
   }
   if (!existsSync(getDbPath())) {
     return NextResponse.json({ error: 'Booking database is unavailable.' }, { status: 503 });
@@ -265,6 +297,26 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Could not persist booking.' }, { status: 500 });
   }
 
+  const gcalEventId = await createGoogleCalendarEvent({
+    summary: `${purpose} - ${callerName}`,
+    description: `Booked via Calendar UI for ${callerName} (${providerName}).`,
+    startIso,
+    endIso,
+  });
+  if (gcalEventId) {
+    await withSqliteDb(
+      false,
+      (db) => {
+        db.prepare(`UPDATE scheduling_bookings SET event_id = ? WHERE booking_id = ?`).run(
+          gcalEventId,
+          bookingId
+        );
+        return true;
+      },
+      false
+    );
+  }
+
   const item: BookingItem = {
     id: bookingId,
     provider: providerName,
@@ -287,6 +339,12 @@ export async function PATCH(req: Request) {
   if (!body.id) {
     return NextResponse.json({ error: 'id is required' }, { status: 400 });
   }
+  if ((body.date && !isValidDateStr(body.date)) || (body.time && !isValidTimeStr(body.time))) {
+    return NextResponse.json({ error: 'Invalid date or time format' }, { status: 400 });
+  }
+  if (body.status && !ALLOWED_STATUSES.has(body.status.toLowerCase())) {
+    return NextResponse.json({ error: 'Invalid booking status' }, { status: 400 });
+  }
   if (!existsSync(getDbPath())) {
     return NextResponse.json({ error: 'Booking database is unavailable.' }, { status: 503 });
   }
@@ -294,14 +352,20 @@ export async function PATCH(req: Request) {
   let conflict = false;
   let cancelledError = false;
   let changes = 0;
+  let eventIdToSync: string | null = null;
+  let syncIso: { startIso: string; endIso: string } | null = null;
   const updated = await withSqliteDb(
     false,
     (db) => {
       db.exec('BEGIN IMMEDIATE');
       try {
         const existing = db
-          .prepare(`SELECT status, provider FROM scheduling_bookings WHERE booking_id = ?`)
-          .get(body.id as string) as { status?: string; provider?: string } | undefined;
+          .prepare(
+            `SELECT status, provider, event_id FROM scheduling_bookings WHERE booking_id = ?`
+          )
+          .get(body.id as string) as
+          | { status?: string; provider?: string; event_id?: string | null }
+          | undefined;
         if (!existing) {
           changes = 0;
           db.exec('COMMIT');
@@ -312,8 +376,10 @@ export async function PATCH(req: Request) {
           db.exec('ROLLBACK');
           return false;
         }
+        eventIdToSync = existing.event_id ?? null;
         if (body.date && body.time) {
           const { startIso, endIso } = toIsoStartEnd(body.date, body.time);
+          syncIso = { startIso, endIso };
           const curProvider = existing.provider || 'Dr. Anil Sharma';
           const overlap = db
             .prepare(
@@ -376,6 +442,13 @@ export async function PATCH(req: Request) {
   if (changes === 0) {
     return NextResponse.json({ error: 'Booking not found.' }, { status: 404 });
   }
+  if (eventIdToSync) {
+    if (syncIso) {
+      await patchGoogleCalendarEvent(eventIdToSync, syncIso);
+    } else if (body.status?.toLowerCase() === 'cancelled') {
+      await deleteGoogleCalendarEvent(eventIdToSync);
+    }
+  }
   return NextResponse.json({ ok: true, persisted: true });
 }
 
@@ -389,9 +462,14 @@ export async function DELETE(req: Request) {
   }
 
   let changes = 0;
+  let eventIdToDelete: string | null = null;
   const cancelled = await withSqliteDb(
     false,
     (db) => {
+      const existing = db
+        .prepare(`SELECT event_id FROM scheduling_bookings WHERE booking_id = ?`)
+        .get(body.id as string) as { event_id?: string | null } | undefined;
+      eventIdToDelete = existing?.event_id ?? null;
       const res = db
         .prepare(`UPDATE scheduling_bookings SET status = 'cancelled' WHERE booking_id = ?`)
         .run(body.id as string);
@@ -406,6 +484,9 @@ export async function DELETE(req: Request) {
   }
   if (changes === 0) {
     return NextResponse.json({ error: 'Booking not found.' }, { status: 404 });
+  }
+  if (eventIdToDelete) {
+    await deleteGoogleCalendarEvent(eventIdToDelete);
   }
   return NextResponse.json({ ok: true, persisted: true });
 }

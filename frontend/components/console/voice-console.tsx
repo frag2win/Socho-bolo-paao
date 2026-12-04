@@ -77,6 +77,16 @@ type StoredCallSummary = {
   transcript: string;
 };
 
+type HandoffTicket = {
+  id: string;
+  reason: string;
+  summary: string;
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  callbackContact: string | null;
+  status: string;
+  createdAt: string;
+};
+
 const CHAT_QUICK_PROMPTS = [
   {
     q: 'What did we discuss in my last voice call?',
@@ -278,6 +288,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
     humanAgentOnline: boolean;
     fallbackMessage: string | null;
   }>({ count: 0, humanAgentOnline: false, fallbackMessage: null });
+  const [handoffTickets, setHandoffTickets] = useState<HandoffTicket[]>([]);
   const [selectedDateIso, setSelectedDateIso] = useState<string | null>(null);
   const [ragMessages, setRagMessages] = useState<RagChatMessage[]>([]);
   const [ragQuery, setRagQuery] = useState('');
@@ -327,14 +338,16 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
       .then(
         (
           data: {
-            handoffs?: unknown[];
+            handoffs?: HandoffTicket[];
             humanAgentOnline?: boolean;
             fallbackMessage?: string | null;
           } | null
         ) => {
           if (active && data) {
+            const list = Array.isArray(data.handoffs) ? data.handoffs : [];
+            setHandoffTickets(list);
             setHandoffInfo({
-              count: Array.isArray(data.handoffs) ? data.handoffs.length : 0,
+              count: list.length,
               humanAgentOnline: Boolean(data.humanAgentOnline),
               fallbackMessage: data.fallbackMessage ?? null,
             });
@@ -1061,6 +1074,42 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                 </div>
               </div>
 
+              {storedCalls.length > 0 && (
+                <div className="mb-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {storedCalls.slice(0, 4).map((call) => {
+                    const dateLabel = call.started_at ? call.started_at.slice(0, 10) : 'Recent';
+                    const mins = Math.floor((call.duration_seconds || 0) / 60);
+                    const secs = (call.duration_seconds || 0) % 60;
+                    const firstLine =
+                      call.summary.split('\n').find((l) => l.trim().length > 0) ||
+                      'Voice call transcript saved';
+                    return (
+                      <button
+                        key={call.session_id}
+                        type="button"
+                        disabled={ragLoading}
+                        onClick={() =>
+                          void handleAskRagChat(
+                            `What did we discuss in my voice call on ${dateLabel}?`
+                          )
+                        }
+                        className="rounded-[12px] border border-[#252c2a]/10 bg-[#fffdf8] px-3.5 py-2.5 text-left shadow-[0_2px_8px_rgba(65,50,32,0.03)] transition-colors hover:border-[#405b48]/35 hover:bg-[#f5f0e7] disabled:opacity-60"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] font-semibold tracking-[0.06em] text-[#405b48] uppercase">
+                            Voice Call · {dateLabel}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#77796f]">
+                            {mins}m {secs}s
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-[12.5px] text-[#252c2a]">{firstLine}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <article className="rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
                 <div className="mb-3.5 flex items-center justify-between gap-2">
                   <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
@@ -1224,6 +1273,42 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
               </div>
 
               {/* Monthly Calendar */}
+              {storedCalls.length > 0 && (
+                <div className="mb-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {storedCalls.slice(0, 4).map((call) => {
+                    const dateLabel = call.started_at ? call.started_at.slice(0, 10) : 'Recent';
+                    const mins = Math.floor((call.duration_seconds || 0) / 60);
+                    const secs = (call.duration_seconds || 0) % 60;
+                    const firstLine =
+                      call.summary.split('\n').find((l) => l.trim().length > 0) ||
+                      'Voice call transcript saved';
+                    return (
+                      <button
+                        key={call.session_id}
+                        type="button"
+                        disabled={ragLoading}
+                        onClick={() =>
+                          void handleAskRagChat(
+                            `What did we discuss in my voice call on ${dateLabel}?`
+                          )
+                        }
+                        className="rounded-[12px] border border-[#252c2a]/10 bg-[#fffdf8] px-3.5 py-2.5 text-left shadow-[0_2px_8px_rgba(65,50,32,0.03)] transition-colors hover:border-[#405b48]/35 hover:bg-[#f5f0e7] disabled:opacity-60"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] font-semibold tracking-[0.06em] text-[#405b48] uppercase">
+                            Voice Call · {dateLabel}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#77796f]">
+                            {mins}m {secs}s
+                          </span>
+                        </div>
+                        <p className="mt-1 truncate text-[12.5px] text-[#252c2a]">{firstLine}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <article className="rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
                 <div className="mb-3.5 flex items-center justify-between gap-2">
                   <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
@@ -1437,6 +1522,45 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                   </div>
                 )}
               </article>
+
+              {handoffTickets.length > 0 && (
+                <article className="mt-5 rounded-[14px] border border-[#ad7558]/25 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
+                  <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
+                      Front-Desk Callback Queue
+                    </h2>
+                    <span className="rounded-full bg-[#f2e0d3] px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#7c462e] uppercase">
+                      {handoffTickets.length} Ticket{handoffTickets.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="grid gap-2.5">
+                    {handoffTickets.slice(0, 5).map((ticket) => (
+                      <div
+                        key={ticket.id}
+                        className="rounded-xl border border-[#252c2a]/10 bg-[#fbf8f1] p-3.5"
+                      >
+                        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono text-[10.5px] font-semibold text-[#7c462e] uppercase">
+                            {ticket.priority} · {ticket.status}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#77796f]">
+                            {ticket.createdAt.slice(0, 10)}
+                          </span>
+                        </div>
+                        <div className="text-[13.5px] font-semibold text-[#252c2a]">
+                          {ticket.reason}
+                        </div>
+                        <p className="mt-0.5 text-[12.5px] text-[#555c54]">{ticket.summary}</p>
+                        {ticket.callbackContact && (
+                          <div className="mt-1.5 font-mono text-[11px] text-[#405b48]">
+                            Contact: {ticket.callbackContact}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              )}
             </div>
           )}
         </main>
@@ -1483,7 +1607,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                   toast.error(data?.error || 'Could not save appointment.');
                   return;
                 }
-                const newItem: BookingItem = data.booking;
+                const newItem: BookingItem = { ...data.booking, note };
                 setBookings((prev) => [newItem, ...prev]);
                 setAddModalOpen(false);
                 toast(`Appointment confirmed with ${provider}.`);

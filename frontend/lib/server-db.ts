@@ -35,6 +35,7 @@ export async function withSqliteDb<T>(
   try {
     const sqliteMod = await import('node:sqlite');
     const db = new sqliteMod.DatabaseSync(dbPath, { open: true, readOnly });
+    db.exec('PRAGMA busy_timeout = 5000');
     try {
       return fn(db);
     } finally {

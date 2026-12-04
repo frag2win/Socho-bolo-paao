@@ -47,13 +47,13 @@ class LiveKitSettings(BaseModel):
 
 
 class VoiceProviderSettings(BaseModel):
-    """LiveKit Inference STT / LLM / TTS model settings (₹0 stack defaults)."""
+    """LiveKit Inference STT / LLM / TTS model settings."""
 
     stt_model: str = "deepgram/nova-3"
     stt_language: str = "multi"
     llm_model: str = "google/gemini-2.5-flash"
-    tts_model: str = "deepgram/aura-2"
-    tts_voice: str = "aura-2-asteria-en"
+    tts_model: str = "cartesia/sonic-3"
+    tts_voice: str = ""
 
 
 class GoogleCalendarSettings(BaseModel):
@@ -148,8 +148,8 @@ class Settings(BaseModel):
                 stt_model=os.getenv("STT_MODEL", "deepgram/nova-3"),
                 stt_language=os.getenv("STT_LANGUAGE", "multi"),
                 llm_model=os.getenv("LLM_MODEL", "google/gemini-2.5-flash"),
-                tts_model=os.getenv("TTS_MODEL", "deepgram/aura-2"),
-                tts_voice=os.getenv("TTS_VOICE", "aura-2-asteria-en"),
+                tts_model=os.getenv("TTS_MODEL", "cartesia/sonic-3"),
+                tts_voice=os.getenv("TTS_VOICE", ""),
             ),
             calendar=GoogleCalendarSettings(
                 timezone=os.getenv("TIMEZONE", "Asia/Kolkata"),
