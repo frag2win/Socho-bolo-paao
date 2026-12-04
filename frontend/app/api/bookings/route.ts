@@ -1,13 +1,15 @@
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import type { BookingItem, BookingStatus } from '@/lib/bookings';
-import { withSqliteDb } from '@/lib/server-db';
+import { getDbPath, withSqliteDb } from '@/lib/server-db';
 
 export const dynamic = 'force-dynamic';
 
 interface SqliteBookingRow {
   booking_id: string | null;
   caller_name: string;
+  provider?: string | null;
   purpose: string;
   start_at: string;
   status: string | null;
@@ -31,7 +33,6 @@ function normalizeStatus(raw: string | null): BookingStatus {
 }
 
 function toIsoStartEnd(dateStr: string, timeStr: string, durationMinutes = 30) {
-  // Accept either 24h "14:00" or 12h "2:00 PM"
   let hours = 10;
   let minutes = 0;
   const ampm = timeStr.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
@@ -48,10 +49,14 @@ function toIsoStartEnd(dateStr: string, timeStr: string, durationMinutes = 30) {
   }
   const pad = (n: number) => String(n).padStart(2, '0');
   const startIso = `${dateStr}T${pad(hours)}:${pad(minutes)}:00+05:30`;
-  const totalEndMinutes = hours * 60 + minutes + durationMinutes;
-  const endH = Math.floor(totalEndMinutes / 60) % 24;
-  const endM = totalEndMinutes % 60;
-  const endIso = `${dateStr}T${pad(endH)}:${pad(endM)}:00+05:30`;
+  const startMs = Date.parse(startIso);
+  if (Number.isNaN(startMs)) {
+    return { startIso, endIso: startIso };
+  }
+  const endMs = startMs + durationMinutes * 60_000;
+  // Format endMs in IST (+05:30) so midnight rollover advances the date cleanly
+  const istEnd = new Date(endMs + 330 * 60_000);
+  const endIso = `${istEnd.getUTCFullYear()}-${pad(istEnd.getUTCMonth() + 1)}-${pad(istEnd.getUTCDate())}T${pad(istEnd.getUTCHours())}:${pad(istEnd.getUTCMinutes())}:00+05:30`;
   return { startIso, endIso };
 }
 
@@ -59,18 +64,29 @@ export async function GET() {
   const bookings = await withSqliteDb(
     true,
     (db) => {
-      const rows = db
-        .prepare(
-          `SELECT booking_id, caller_name, purpose, start_at, status
-           FROM scheduling_bookings
-           ORDER BY start_at ASC`
-        )
-        .all() as unknown as SqliteBookingRow[];
+      let rows: SqliteBookingRow[] = [];
+      try {
+        rows = db
+          .prepare(
+            `SELECT booking_id, caller_name, provider, purpose, start_at, status
+             FROM scheduling_bookings
+             ORDER BY start_at ASC`
+          )
+          .all() as unknown as SqliteBookingRow[];
+      } catch {
+        rows = db
+          .prepare(
+            `SELECT booking_id, caller_name, purpose, start_at, status
+             FROM scheduling_bookings
+             ORDER BY start_at ASC`
+          )
+          .all() as unknown as SqliteBookingRow[];
+      }
 
       return rows.map((row, idx): BookingItem => {
         return {
           id: row.booking_id || `APT-${idx + 1}`,
-          provider: row.caller_name || 'Clinic Specialist',
+          provider: row.provider || row.caller_name || 'Dr. Anil Sharma',
           service: row.purpose || 'Appointment',
           date: row.start_at.slice(0, 10),
           time: formatIsoTime(row.start_at),
@@ -97,6 +113,10 @@ export async function POST(req: Request) {
   if (!body.date || !body.time) {
     return NextResponse.json({ error: 'date and time are required' }, { status: 400 });
   }
+  if (!existsSync(getDbPath())) {
+    return NextResponse.json({ error: 'Booking database is unavailable.' }, { status: 503 });
+  }
+
   const bookingId = `bkg-${randomUUID().slice(0, 12)}`;
   const providerName = body.provider?.trim() || 'Dr. Anil Sharma';
   const callerName = body.patientName?.trim() || 'Walk-in Patient';
@@ -109,24 +129,51 @@ export async function POST(req: Request) {
     false,
     (db) => {
       try {
-        db.prepare(
-          `INSERT INTO scheduling_bookings (
-            booking_id, idempotency_key, request_id, event_id, caller_id,
-            caller_name, purpose, start_at, end_at, attendee_email, status, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
-        ).run(
-          bookingId,
-          bookingId,
-          bookingId,
-          `local-${bookingId}`,
-          body.phone?.trim() || callerName,
-          callerName,
-          purpose,
-          startIso,
-          endIso,
-          null,
-          nowIso
-        );
+        try {
+          db.prepare(
+            `INSERT INTO scheduling_bookings (
+              booking_id, idempotency_key, request_id, event_id, caller_id,
+              caller_name, provider, purpose, start_at, end_at, attendee_email, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+          ).run(
+            bookingId,
+            bookingId,
+            bookingId,
+            `local-${bookingId}`,
+            body.phone?.trim() || callerName,
+            callerName,
+            providerName,
+            purpose,
+            startIso,
+            endIso,
+            null,
+            nowIso
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '';
+          if (msg.includes('no column named provider')) {
+            db.prepare(
+              `INSERT INTO scheduling_bookings (
+                booking_id, idempotency_key, request_id, event_id, caller_id,
+                caller_name, purpose, start_at, end_at, attendee_email, status, created_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+            ).run(
+              bookingId,
+              bookingId,
+              bookingId,
+              `local-${bookingId}`,
+              body.phone?.trim() || callerName,
+              callerName,
+              purpose,
+              startIso,
+              endIso,
+              null,
+              nowIso
+            );
+          } else {
+            throw err;
+          }
+        }
         return true;
       } catch {
         conflict = true;
@@ -142,6 +189,9 @@ export async function POST(req: Request) {
       { status: 409 }
     );
   }
+  if (!saved) {
+    return NextResponse.json({ error: 'Could not persist booking.' }, { status: 500 });
+  }
 
   const item: BookingItem = {
     id: bookingId,
@@ -152,7 +202,7 @@ export async function POST(req: Request) {
     status: 'Confirmed',
     note: 'Arrive 10 mins early',
   };
-  return NextResponse.json({ booking: item, persisted: saved }, { status: 201 });
+  return NextResponse.json({ booking: item, persisted: true }, { status: 201 });
 }
 
 export async function PATCH(req: Request) {
@@ -165,29 +215,54 @@ export async function PATCH(req: Request) {
   if (!body.id) {
     return NextResponse.json({ error: 'id is required' }, { status: 400 });
   }
+  if (!existsSync(getDbPath())) {
+    return NextResponse.json({ error: 'Booking database is unavailable.' }, { status: 503 });
+  }
 
+  let conflict = false;
+  let changes = 0;
   const updated = await withSqliteDb(
     false,
     (db) => {
-      if (body.date && body.time) {
-        const { startIso, endIso } = toIsoStartEnd(body.date, body.time);
-        db.prepare(
-          `UPDATE scheduling_bookings
-           SET start_at = ?, end_at = ?, status = 'confirmed'
-           WHERE booking_id = ?`
-        ).run(startIso, endIso, body.id as string);
-      } else if (body.status) {
-        db.prepare(`UPDATE scheduling_bookings SET status = ? WHERE booking_id = ?`).run(
-          body.status.toLowerCase(),
-          body.id as string
-        );
+      try {
+        if (body.date && body.time) {
+          const { startIso, endIso } = toIsoStartEnd(body.date, body.time);
+          const res = db
+            .prepare(
+              `UPDATE scheduling_bookings
+               SET start_at = ?, end_at = ?, status = 'confirmed'
+               WHERE booking_id = ?`
+            )
+            .run(startIso, endIso, body.id as string);
+          changes = Number(res.changes ?? 0);
+        } else if (body.status) {
+          const res = db
+            .prepare(`UPDATE scheduling_bookings SET status = ? WHERE booking_id = ?`)
+            .run(body.status.toLowerCase(), body.id as string);
+          changes = Number(res.changes ?? 0);
+        }
+        return true;
+      } catch {
+        conflict = true;
+        return false;
       }
-      return true;
     },
     false
   );
 
-  return NextResponse.json({ ok: true, persisted: updated });
+  if (conflict) {
+    return NextResponse.json(
+      { error: 'That new time slot conflicts with an existing booking.' },
+      { status: 409 }
+    );
+  }
+  if (!updated) {
+    return NextResponse.json({ error: 'Failed to update booking.' }, { status: 500 });
+  }
+  if (changes === 0) {
+    return NextResponse.json({ error: 'Booking not found.' }, { status: 404 });
+  }
+  return NextResponse.json({ ok: true, persisted: true });
 }
 
 export async function DELETE(req: Request) {
@@ -195,17 +270,28 @@ export async function DELETE(req: Request) {
   if (!body.id) {
     return NextResponse.json({ error: 'id is required' }, { status: 400 });
   }
+  if (!existsSync(getDbPath())) {
+    return NextResponse.json({ error: 'Booking database is unavailable.' }, { status: 503 });
+  }
 
+  let changes = 0;
   const cancelled = await withSqliteDb(
     false,
     (db) => {
-      db.prepare(`UPDATE scheduling_bookings SET status = 'cancelled' WHERE booking_id = ?`).run(
-        body.id as string
-      );
+      const res = db
+        .prepare(`UPDATE scheduling_bookings SET status = 'cancelled' WHERE booking_id = ?`)
+        .run(body.id as string);
+      changes = Number(res.changes ?? 0);
       return true;
     },
     false
   );
 
-  return NextResponse.json({ ok: true, persisted: cancelled });
+  if (!cancelled) {
+    return NextResponse.json({ error: 'Failed to cancel booking.' }, { status: 500 });
+  }
+  if (changes === 0) {
+    return NextResponse.json({ error: 'Booking not found.' }, { status: 404 });
+  }
+  return NextResponse.json({ ok: true, persisted: true });
 }

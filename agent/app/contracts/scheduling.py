@@ -18,6 +18,7 @@ class CheckAvailabilityRequest(BaseModel):
     date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     time: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
     duration_minutes: int = Field(default=30, ge=5, le=240)
+    provider: str | None = Field(default=None, max_length=120)
 
 
 class BookAppointmentRequest(BaseModel):
@@ -29,6 +30,7 @@ class BookAppointmentRequest(BaseModel):
     purpose: str = Field(min_length=1, max_length=200)
     duration_minutes: int = Field(default=30, ge=5, le=240)
     email: str | None = Field(default=None, max_length=254)
+    provider: str | None = Field(default=None, max_length=120)
     confirmed: bool = False
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
 

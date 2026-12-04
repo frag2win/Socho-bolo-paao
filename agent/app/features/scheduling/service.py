@@ -64,7 +64,7 @@ class DefaultSchedulingService:
 
     def _alternatives(self, day: date, duration: timedelta, *, limit: int = 3) -> list[datetime]:
         now = self._now_fn(self._tz)
-        found: list[datetime] = []
+        windows: list[tuple[datetime, datetime]] = []
         for offset in range(7):
             window = business_window(
                 day + timedelta(days=offset),
@@ -73,13 +73,19 @@ class DefaultSchedulingService:
                 close_hour=self._close_hour,
                 saturday_hours=self._saturday_hours,
             )
-            if not window:
-                continue
-            busy = self._combined_busy_intervals(*window)
+            if window:
+                windows.append(window)
+        if not windows:
+            return []
+
+        all_busy = self._combined_busy_intervals(windows[0][0], windows[-1][1])
+        found: list[datetime] = []
+        for w_start, w_end in windows:
             found.extend(
                 free_slots(
-                    busy,
-                    *window,
+                    all_busy,
+                    w_start,
+                    w_end,
                     duration,
                     slot_step=self._slot_step,
                     not_before=now,
@@ -307,6 +313,7 @@ class DefaultSchedulingService:
                     event_id=event_id,
                     caller_id=ctx.caller_id,
                     caller_name=request.name,
+                    provider=request.provider or "Dr. Anil Sharma",
                     purpose=request.purpose,
                     start_at=start,
                     end_at=start + duration,

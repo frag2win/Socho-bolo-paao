@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { getKbPath, withSqliteDb } from '@/lib/server-db';
 
 export const dynamic = 'force-dynamic';
@@ -99,11 +99,19 @@ async function readSqliteData(): Promise<{
   );
 }
 
+let cachedKbPath: string | null = null;
+let cachedKbMtimeMs = -1;
+let cachedKbChunks: RagChunk[] = [];
+
 function loadKbChunks(): RagChunk[] {
   const kbPath = getKbPath();
   if (!kbPath) return [];
 
   try {
+    const mtimeMs = statSync(kbPath).mtimeMs;
+    if (cachedKbPath === kbPath && cachedKbMtimeMs === mtimeMs) {
+      return cachedKbChunks;
+    }
     const raw = JSON.parse(readFileSync(kbPath, 'utf-8')) as KbPayload;
     const chunks: RagChunk[] = [];
 
@@ -168,6 +176,9 @@ function loadKbChunks(): RagChunk[] {
       }
     }
 
+    cachedKbPath = kbPath;
+    cachedKbMtimeMs = statSync(kbPath).mtimeMs;
+    cachedKbChunks = chunks;
     return chunks;
   } catch {
     return [];

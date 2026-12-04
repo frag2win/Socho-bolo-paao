@@ -50,13 +50,24 @@ SCHEDULING_MIGRATIONS: list[Migration] = [
             ON scheduling_bookings (caller_id);
         """,
     ),
+    Migration(
+        version="scheduling_003_provider",
+        description="Add provider column to scheduling_bookings",
+        sql="""
+        ALTER TABLE scheduling_bookings ADD COLUMN provider TEXT NOT NULL DEFAULT 'Dr. Anil Sharma';
+        """,
+    ),
 ]
 
 _BOOKING_COLUMNS = (
     "booking_id, idempotency_key, request_id, event_id, caller_id, "
-    "caller_name, purpose, start_at, end_at, attendee_email, status, "
+    "caller_name, provider, purpose, start_at, end_at, attendee_email, status, "
     "cancel_reason, created_at, updated_at"
 )
+
+
+def _normalize_caller_id(value: str) -> str:
+    return value.strip().lower().replace(" ", "").replace("-", "").lstrip("+")
 
 
 class SQLiteSchedulingRepository:
@@ -88,26 +99,28 @@ class SQLiteSchedulingRepository:
     def list_bookings_for_caller(
         self, caller_id: str, *, status: str | None = None
     ) -> list[dict[str, Any]]:
+        norm = _normalize_caller_id(caller_id)
+        norm_expr = "LTRIM(REPLACE(REPLACE(LOWER(caller_id), ' ', ''), '-', ''), '+')"
         with self._db.connection() as conn:
             if status is not None:
                 rows = conn.execute(
                     f"""
                     SELECT {_BOOKING_COLUMNS}
                     FROM scheduling_bookings
-                    WHERE caller_id = ? AND status = ?
+                    WHERE (caller_id = ? OR {norm_expr} = ?) AND status = ?
                     ORDER BY start_at ASC
                     """,
-                    (caller_id, status),
+                    (caller_id, norm, status),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     f"""
                     SELECT {_BOOKING_COLUMNS}
                     FROM scheduling_bookings
-                    WHERE caller_id = ?
+                    WHERE caller_id = ? OR {norm_expr} = ?
                     ORDER BY start_at ASC
                     """,
-                    (caller_id,),
+                    (caller_id, norm),
                 ).fetchall()
             return [dict(r) for r in rows]
 
@@ -135,6 +148,7 @@ class SQLiteSchedulingRepository:
         event_id: str,
         caller_id: str | None,
         caller_name: str,
+        provider: str = "Dr. Anil Sharma",
         purpose: str,
         start_at: datetime,
         end_at: datetime,
@@ -173,9 +187,9 @@ class SQLiteSchedulingRepository:
                     """
                     INSERT INTO scheduling_bookings (
                         booking_id, idempotency_key, request_id, event_id, caller_id,
-                        caller_name, purpose, start_at, end_at, attendee_email,
+                        caller_name, provider, purpose, start_at, end_at, attendee_email,
                         status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)
                     """,
                     (
                         booking_id,
@@ -184,6 +198,7 @@ class SQLiteSchedulingRepository:
                         event_id,
                         caller_id,
                         caller_name,
+                        provider,
                         purpose,
                         start_iso,
                         end_iso,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -29,6 +30,7 @@ class GoogleCalendarClient:
     def __init__(self, settings: GoogleCalendarSettings) -> None:
         self._settings = settings
         self._cached_creds: Credentials | None = None
+        self._local = threading.local()
 
     @property
     def settings(self) -> GoogleCalendarSettings:
@@ -83,8 +85,12 @@ class GoogleCalendarClient:
         return creds
 
     def _service(self) -> Any:
-        # googleapiclient services aren't thread-safe; build one per call.
-        return build("calendar", "v3", credentials=self.get_credentials(), cache_discovery=False)
+        # googleapiclient services aren't thread-safe; cache one per thread.
+        svc = getattr(self._local, "service", None)
+        if svc is None:
+            svc = build("calendar", "v3", credentials=self.get_credentials(), cache_discovery=False)
+            self._local.service = svc
+        return svc
 
     def busy_intervals(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
         """Fetch busy (non-transparent) event intervals overlapping [start, end)."""

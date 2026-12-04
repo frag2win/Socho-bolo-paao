@@ -32,10 +32,19 @@ const callsToday: number[] = [];
 
 function allowCall(ip: string): boolean {
   const now = Date.now();
-  const recent = (callsByIp.get(ip) ?? []).filter((t) => now - t < HOUR_MS);
+  // Sweep expired IP entries to keep map bounded to active callers
+  for (const [key, timestamps] of callsByIp.entries()) {
+    const active = timestamps.filter((t) => now - t < HOUR_MS);
+    if (active.length === 0) {
+      callsByIp.delete(key);
+    } else if (active.length !== timestamps.length) {
+      callsByIp.set(key, active);
+    }
+  }
+
+  const recent = callsByIp.get(ip) ?? [];
   while (callsToday.length && now - callsToday[0] >= 24 * HOUR_MS) callsToday.shift();
   if (recent.length >= CALLS_PER_IP_PER_HOUR || callsToday.length >= CALLS_PER_DAY) {
-    callsByIp.set(ip, recent);
     return false;
   }
   recent.push(now);

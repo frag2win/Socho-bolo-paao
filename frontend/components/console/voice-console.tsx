@@ -582,8 +582,18 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
     );
   };
 
-  // Calendar grid computation
+  // Calendar grid computation (pre-group bookings by date for O(1) cell lookup)
   const calCells = useMemo(() => {
+    const byDate = new Map<string, BookingItem[]>();
+    for (const b of bookings) {
+      const list = byDate.get(b.date);
+      if (list) {
+        list.push(b);
+      } else {
+        byDate.set(b.date, [b]);
+      }
+    }
+
     const y = calMonth.getFullYear();
     const m = calMonth.getMonth();
     const firstDay = new Date(y, m, 1);
@@ -601,7 +611,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
         iso: cellIso,
         day: cellDate.getDate(),
         isMuted: dayNum < 1 || dayNum > lastDay.getDate(),
-        dayBookings: bookings.filter((b) => b.date === cellIso),
+        dayBookings: byDate.get(cellIso) ?? [],
       };
     });
   }, [calMonth, bookings]);

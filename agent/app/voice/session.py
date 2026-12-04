@@ -146,6 +146,7 @@ def create_agent_server(
                     event_id=event_id,
                     summary=summary,
                 )
+            orchestrator.end_session(session_id)
 
         ctx.add_shutdown_callback(_on_shutdown)
         await session.generate_reply(

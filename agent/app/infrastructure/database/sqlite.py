@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -29,6 +30,10 @@ class SQLiteDatabase:
         self._db_path = str(db_path)
         self._busy_timeout_ms = busy_timeout_ms
         self._memory_conn: sqlite3.Connection | None = None
+        self._local = threading.local()
+        self._conns: list[sqlite3.Connection] = []
+        self._conns_lock = threading.Lock()
+        self._wal_initialized = False
 
     @property
     def db_path(self) -> str:
@@ -46,24 +51,27 @@ class SQLiteDatabase:
         conn.row_factory = sqlite3.Row
         conn.execute(f"PRAGMA busy_timeout = {int(self._busy_timeout_ms)}")
         conn.execute("PRAGMA foreign_keys = ON")
-        if self._db_path != ":memory:":
+        if self._db_path != ":memory:" and not self._wal_initialized:
             conn.execute("PRAGMA journal_mode = WAL")
+            self._wal_initialized = True
         return conn
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
-        """Yield a configured SQLite connection."""
+        """Yield a cached thread-local SQLite connection."""
         if self._db_path == ":memory:":
             if self._memory_conn is None:
                 self._memory_conn = self._open_connection()
             yield self._memory_conn
             return
 
-        conn = self._open_connection()
-        try:
-            yield conn
-        finally:
-            conn.close()
+        conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._open_connection()
+            self._local.conn = conn
+            with self._conns_lock:
+                self._conns.append(conn)
+        yield conn
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -114,10 +122,18 @@ class SQLiteDatabase:
         return applied_now
 
     def close(self) -> None:
-        """Close persistent in-memory connection if open."""
+        """Close persistent in-memory and thread-local connections if open."""
         if self._memory_conn is not None:
             self._memory_conn.close()
             self._memory_conn = None
+        with self._conns_lock:
+            for conn in self._conns:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._conns.clear()
+        self._local = threading.local()
 
 
 def build_sqlite_database(

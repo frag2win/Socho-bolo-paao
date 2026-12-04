@@ -184,6 +184,7 @@ class Scheduler(Agent):
             date=date,
             time=time,
             duration_minutes=duration_minutes,
+            provider=provider,
         )
         if result.ok and result.data and result.data.get("slots"):
             await self._publish_ui_event(
@@ -252,6 +253,7 @@ class Scheduler(Agent):
             purpose=purpose,
             duration_minutes=duration_minutes,
             email=email,
+            provider=provider,
             confirmed=True,
         )
         if result.ok and result.data and result.data.get("event_id"):

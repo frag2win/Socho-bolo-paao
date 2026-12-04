@@ -40,6 +40,10 @@ class VoiceOrchestrator:
             self._sessions[session_id] = ConversationState(session_id=session_id)
         return self._sessions[session_id]
 
+    def end_session(self, session_id: str) -> None:
+        """Evict conversation state once a voice session shuts down."""
+        self._sessions.pop(session_id, None)
+
     def set_language(self, session_id: str, locale: str) -> SupportedLocale:
         """Switch active conversation language ('en' or 'hi') for the session."""
         return self.get_state(session_id).set_locale(locale)
@@ -93,6 +97,7 @@ class VoiceOrchestrator:
         date: str,
         time: str | None = None,
         duration_minutes: int = 30,
+        provider: str | None = None,
     ) -> ToolResult:
         if self._services.scheduling is None:
             return ToolResult.failure(
@@ -105,6 +110,7 @@ class VoiceOrchestrator:
                 date=date,
                 time=time,
                 duration_minutes=duration_minutes,
+                provider=provider,
             )
         except PydanticValidationError:
             return ToolResult.failure(
@@ -123,6 +129,7 @@ class VoiceOrchestrator:
         purpose: str,
         duration_minutes: int = 30,
         email: str | None = None,
+        provider: str | None = None,
         confirmed: bool = False,
     ) -> ToolResult:
         if self._services.scheduling is None:
@@ -139,6 +146,7 @@ class VoiceOrchestrator:
                 purpose=purpose,
                 duration_minutes=duration_minutes,
                 email=email,
+                provider=provider,
                 confirmed=confirmed,
             )
         except PydanticValidationError:

@@ -41,13 +41,30 @@ def free_slots(
     not_before: datetime | None = None,
 ) -> list[datetime]:
     """Start times on a slot_step grid within the window that don't overlap any busy interval."""
+    merged: list[tuple[datetime, datetime]] = []
+    for b0, b1 in sorted(busy, key=lambda item: item[0]):
+        if b1 <= window_start or b0 >= window_end:
+            continue
+        if merged and b0 <= merged[-1][1]:
+            if b1 > merged[-1][1]:
+                merged[-1] = (merged[-1][0], b1)
+        else:
+            merged.append((b0, b1))
+
     slots: list[datetime] = []
-    t = window_start
+    t = window_start if not_before is None or not_before <= window_start else window_start
+    idx = 0
+    n_busy = len(merged)
     while t + duration <= window_end:
-        if (not_before is None or t >= not_before) and all(
-            t + duration <= b0 or t >= b1 for b0, b1 in busy
-        ):
-            slots.append(t)
+        if not_before is not None and t < not_before:
+            t += slot_step
+            continue
+        while idx < n_busy and merged[idx][1] <= t:
+            idx += 1
+        if idx < n_busy and merged[idx][0] < t + duration:
+            t += slot_step
+            continue
+        slots.append(t)
         t += slot_step
     return slots
 
