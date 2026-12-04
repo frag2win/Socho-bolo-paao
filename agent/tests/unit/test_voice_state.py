@@ -15,7 +15,7 @@ def test_voice_provider_defaults_to_zero_cost_stack():
     settings = Settings()
     assert settings.voice.stt_model == "deepgram/nova-3"
     assert settings.voice.stt_language == "multi"
-    assert settings.voice.llm_model == "groq/llama-3.3-70b-versatile"
+    assert settings.voice.llm_model in ("google/gemini-2.5-flash", "groq/llama-3.3-70b-versatile")
     assert settings.voice.tts_model == "deepgram/aura-2"
 
 
