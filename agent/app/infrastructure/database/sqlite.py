@@ -31,7 +31,7 @@ class SQLiteDatabase:
         self._busy_timeout_ms = busy_timeout_ms
         self._memory_conn: sqlite3.Connection | None = None
         self._local = threading.local()
-        self._conns: list[sqlite3.Connection] = []
+        self._conns: dict[int, sqlite3.Connection] = {}
         self._conns_lock = threading.Lock()
         self._wal_initialized = False
 
@@ -69,8 +69,17 @@ class SQLiteDatabase:
         if conn is None:
             conn = self._open_connection()
             self._local.conn = conn
+            tid = threading.get_ident()
             with self._conns_lock:
-                self._conns.append(conn)
+                self._conns[tid] = conn
+                if len(self._conns) > 16:
+                    live_tids = {t.ident for t in threading.enumerate() if t.ident is not None}
+                    for dead_tid in [k for k in self._conns if k not in live_tids]:
+                        dead_conn = self._conns.pop(dead_tid)
+                        try:
+                            dead_conn.close()
+                        except Exception:
+                            pass
         yield conn
 
     @contextmanager
@@ -127,7 +136,7 @@ class SQLiteDatabase:
             self._memory_conn.close()
             self._memory_conn = None
         with self._conns_lock:
-            for conn in self._conns:
+            for conn in self._conns.values():
                 try:
                     conn.close()
                 except Exception:

@@ -32,6 +32,31 @@ function normalizeStatus(raw: string | null): BookingStatus {
   return 'Confirmed';
 }
 
+function getTimeZoneOffset(
+  timeZone: string,
+  refDate: Date
+): { offsetStr: string; offsetMinutes: number } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      timeZoneName: 'shortOffset',
+    }).formatToParts(refDate);
+    const tzName = parts.find((p) => p.type === 'timeZoneName')?.value ?? 'GMT+5:30';
+    const m = tzName.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
+    if (!m) return { offsetStr: '+05:30', offsetMinutes: 330 };
+    const sign = m[1] === '-' ? -1 : 1;
+    const h = Number(m[2]);
+    const min = Number(m[3] ?? '0');
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return {
+      offsetStr: `${m[1]}${pad(h)}:${pad(min)}`,
+      offsetMinutes: sign * (h * 60 + min),
+    };
+  } catch {
+    return { offsetStr: '+05:30', offsetMinutes: 330 };
+  }
+}
+
 function toIsoStartEnd(dateStr: string, timeStr: string, durationMinutes = 30) {
   let hours = 10;
   let minutes = 0;
@@ -48,15 +73,16 @@ function toIsoStartEnd(dateStr: string, timeStr: string, durationMinutes = 30) {
     }
   }
   const pad = (n: number) => String(n).padStart(2, '0');
-  const startIso = `${dateStr}T${pad(hours)}:${pad(minutes)}:00+05:30`;
+  const tz = process.env.TIMEZONE || 'Asia/Kolkata';
+  const { offsetStr, offsetMinutes } = getTimeZoneOffset(tz, new Date(`${dateStr}T12:00:00Z`));
+  const startIso = `${dateStr}T${pad(hours)}:${pad(minutes)}:00${offsetStr}`;
   const startMs = Date.parse(startIso);
   if (Number.isNaN(startMs)) {
     return { startIso, endIso: startIso };
   }
   const endMs = startMs + durationMinutes * 60_000;
-  // Format endMs in IST (+05:30) so midnight rollover advances the date cleanly
-  const istEnd = new Date(endMs + 330 * 60_000);
-  const endIso = `${istEnd.getUTCFullYear()}-${pad(istEnd.getUTCMonth() + 1)}-${pad(istEnd.getUTCDate())}T${pad(istEnd.getUTCHours())}:${pad(istEnd.getUTCMinutes())}:00+05:30`;
+  const tzEnd = new Date(endMs + offsetMinutes * 60_000);
+  const endIso = `${tzEnd.getUTCFullYear()}-${pad(tzEnd.getUTCMonth() + 1)}-${pad(tzEnd.getUTCDate())}T${pad(tzEnd.getUTCHours())}:${pad(tzEnd.getUTCMinutes())}:00${offsetStr}`;
   return { startIso, endIso };
 }
 
@@ -130,6 +156,17 @@ export async function POST(req: Request) {
     (db) => {
       try {
         try {
+          const overlap = db
+            .prepare(
+              `SELECT 1 FROM scheduling_bookings
+               WHERE status = 'confirmed' AND provider = ? AND start_at < ? AND end_at > ?
+               LIMIT 1`
+            )
+            .get(providerName, endIso, startIso);
+          if (overlap) {
+            conflict = true;
+            return false;
+          }
           db.prepare(
             `INSERT INTO scheduling_bookings (
               booking_id, idempotency_key, request_id, event_id, caller_id,
@@ -152,6 +189,17 @@ export async function POST(req: Request) {
         } catch (err) {
           const msg = err instanceof Error ? err.message : '';
           if (msg.includes('no column named provider')) {
+            const overlap = db
+              .prepare(
+                `SELECT 1 FROM scheduling_bookings
+                 WHERE status = 'confirmed' AND start_at < ? AND end_at > ?
+                 LIMIT 1`
+              )
+              .get(endIso, startIso);
+            if (overlap) {
+              conflict = true;
+              return false;
+            }
             db.prepare(
               `INSERT INTO scheduling_bookings (
                 booking_id, idempotency_key, request_id, event_id, caller_id,
@@ -220,24 +268,50 @@ export async function PATCH(req: Request) {
   }
 
   let conflict = false;
+  let cancelledError = false;
   let changes = 0;
   const updated = await withSqliteDb(
     false,
     (db) => {
       try {
+        const existing = db
+          .prepare(`SELECT status, provider FROM scheduling_bookings WHERE booking_id = ?`)
+          .get(body.id as string) as { status?: string; provider?: string } | undefined;
+        if (!existing) {
+          changes = 0;
+          return true;
+        }
+        if (existing.status === 'cancelled') {
+          cancelledError = true;
+          return false;
+        }
         if (body.date && body.time) {
           const { startIso, endIso } = toIsoStartEnd(body.date, body.time);
+          const curProvider = existing.provider || 'Dr. Anil Sharma';
+          const overlap = db
+            .prepare(
+              `SELECT 1 FROM scheduling_bookings
+               WHERE status = 'confirmed' AND booking_id != ? AND provider = ? AND start_at < ? AND end_at > ?
+               LIMIT 1`
+            )
+            .get(body.id as string, curProvider, endIso, startIso);
+          if (overlap) {
+            conflict = true;
+            return false;
+          }
           const res = db
             .prepare(
               `UPDATE scheduling_bookings
-               SET start_at = ?, end_at = ?, status = 'confirmed'
-               WHERE booking_id = ?`
+               SET start_at = ?, end_at = ?, updated_at = ?
+               WHERE booking_id = ? AND status != 'cancelled'`
             )
-            .run(startIso, endIso, body.id as string);
+            .run(startIso, endIso, new Date().toISOString(), body.id as string);
           changes = Number(res.changes ?? 0);
         } else if (body.status) {
           const res = db
-            .prepare(`UPDATE scheduling_bookings SET status = ? WHERE booking_id = ?`)
+            .prepare(
+              `UPDATE scheduling_bookings SET status = ? WHERE booking_id = ? AND status != 'cancelled'`
+            )
             .run(body.status.toLowerCase(), body.id as string);
           changes = Number(res.changes ?? 0);
         }
@@ -250,6 +324,12 @@ export async function PATCH(req: Request) {
     false
   );
 
+  if (cancelledError) {
+    return NextResponse.json(
+      { error: 'Cancelled bookings cannot be rescheduled.' },
+      { status: 409 }
+    );
+  }
   if (conflict) {
     return NextResponse.json(
       { error: 'That new time slot conflicts with an existing booking.' },

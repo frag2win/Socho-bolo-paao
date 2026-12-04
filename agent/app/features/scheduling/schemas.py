@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
+from math import ceil
 from zoneinfo import ZoneInfo
 
 
@@ -52,13 +53,13 @@ def free_slots(
             merged.append((b0, b1))
 
     slots: list[datetime] = []
-    t = window_start if not_before is None or not_before <= window_start else window_start
+    t = window_start
+    if not_before is not None and not_before > window_start:
+        steps = ceil((not_before - window_start) / slot_step)
+        t = window_start + steps * slot_step
     idx = 0
     n_busy = len(merged)
     while t + duration <= window_end:
-        if not_before is not None and t < not_before:
-            t += slot_step
-            continue
         while idx < n_busy and merged[idx][1] <= t:
             idx += 1
         if idx < n_busy and merged[idx][0] < t + duration:

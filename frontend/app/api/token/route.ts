@@ -29,20 +29,24 @@ const CALLS_PER_DAY = Number(process.env.CALLS_PER_DAY ?? 40);
 const HOUR_MS = 60 * 60 * 1000;
 const callsByIp = new Map<string, number[]>();
 const callsToday: number[] = [];
+let lastSweepMs = 0;
 
 function allowCall(ip: string): boolean {
   const now = Date.now();
-  // Sweep expired IP entries to keep map bounded to active callers
-  for (const [key, timestamps] of callsByIp.entries()) {
-    const active = timestamps.filter((t) => now - t < HOUR_MS);
-    if (active.length === 0) {
-      callsByIp.delete(key);
-    } else if (active.length !== timestamps.length) {
-      callsByIp.set(key, active);
+  // Sweep expired IP entries periodically (O(1) on normal requests)
+  if (now - lastSweepMs > 60_000 || callsByIp.size > 200) {
+    lastSweepMs = now;
+    for (const [key, timestamps] of callsByIp.entries()) {
+      const active = timestamps.filter((t) => now - t < HOUR_MS);
+      if (active.length === 0) {
+        callsByIp.delete(key);
+      } else if (active.length !== timestamps.length) {
+        callsByIp.set(key, active);
+      }
     }
   }
 
-  const recent = callsByIp.get(ip) ?? [];
+  const recent = (callsByIp.get(ip) ?? []).filter((t) => now - t < HOUR_MS);
   while (callsToday.length && now - callsToday[0] >= 24 * HOUR_MS) callsToday.shift();
   if (recent.length >= CALLS_PER_IP_PER_HOUR || callsToday.length >= CALLS_PER_DAY) {
     return false;

@@ -27,6 +27,7 @@ interface RagChunk {
   label: string;
   text: string;
   excerpt: string;
+  tokenCounts?: Map<string, number>;
 }
 
 interface KbPayload {
@@ -178,8 +179,14 @@ function loadKbChunks(): RagChunk[] {
 
     cachedKbPath = kbPath;
     cachedKbMtimeMs = statSync(kbPath).mtimeMs;
-    cachedKbChunks = chunks;
-    return chunks;
+    cachedKbChunks = chunks.map((c) => {
+      const tokenCounts = new Map<string, number>();
+      for (const tok of tokenize(`${c.label} ${c.text}`)) {
+        tokenCounts.set(tok, (tokenCounts.get(tok) ?? 0) + 1);
+      }
+      return { ...c, tokenCounts };
+    });
+    return cachedKbChunks;
   } catch {
     return [];
   }
@@ -198,6 +205,7 @@ function rankChunks(
   if (!qTokens.length || !chunks.length) return [];
 
   const docCounters = chunks.map((c) => {
+    if (c.tokenCounts) return c.tokenCounts;
     const map = new Map<string, number>();
     for (const tok of tokenize(`${c.label} ${c.text}`)) {
       map.set(tok, (map.get(tok) ?? 0) + 1);

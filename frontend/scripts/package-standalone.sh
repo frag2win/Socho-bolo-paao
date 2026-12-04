@@ -9,7 +9,7 @@ pnpm build
 out="$(mktemp -d)"
 cp -RL .next/standalone "$out/web"
 cp -R .next/static "$out/web/.next/static"
-cp -R public "$out/web/public"
+[ -d public ] && cp -R public "$out/web/public" || mkdir -p "$out/web/public"
 
 # pnpm keeps dependencies in node_modules/.pnpm behind symlinks, which don't survive
 # copying to another OS. Hoist every package to the top level instead.

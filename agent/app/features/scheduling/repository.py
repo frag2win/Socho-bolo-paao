@@ -57,17 +57,34 @@ SCHEDULING_MIGRATIONS: list[Migration] = [
         ALTER TABLE scheduling_bookings ADD COLUMN provider TEXT NOT NULL DEFAULT 'Dr. Anil Sharma';
         """,
     ),
+    Migration(
+        version="scheduling_004_provider_slot_and_caller_norm",
+        description="Scope active slot uniqueness to provider and index normalized caller_id",
+        sql="""
+        ALTER TABLE scheduling_bookings ADD COLUMN caller_id_norm TEXT;
+        DROP INDEX IF EXISTS idx_scheduling_bookings_active_slot;
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_scheduling_bookings_active_slot
+            ON scheduling_bookings (provider, start_at, end_at)
+            WHERE status = 'confirmed';
+        CREATE INDEX IF NOT EXISTS idx_scheduling_bookings_caller_id_norm
+            ON scheduling_bookings (caller_id_norm);
+        """,
+    ),
 ]
 
 _BOOKING_COLUMNS = (
-    "booking_id, idempotency_key, request_id, event_id, caller_id, "
+    "booking_id, idempotency_key, request_id, event_id, caller_id, caller_id_norm, "
     "caller_name, provider, purpose, start_at, end_at, attendee_email, status, "
     "cancel_reason, created_at, updated_at"
 )
 
 
-def _normalize_caller_id(value: str) -> str:
-    return value.strip().lower().replace(" ", "").replace("-", "").lstrip("+")
+def normalize_caller_id(value: str) -> str:
+    """Normalize phone numbers (last 10 digits) or emails for consistent lookup/ownership."""
+    cleaned = value.strip().lower().replace(" ", "").replace("-", "").lstrip("+")
+    if cleaned.isdigit() and len(cleaned) >= 10:
+        return cleaned[-10:]
+    return cleaned
 
 
 class SQLiteSchedulingRepository:
@@ -99,41 +116,52 @@ class SQLiteSchedulingRepository:
     def list_bookings_for_caller(
         self, caller_id: str, *, status: str | None = None
     ) -> list[dict[str, Any]]:
-        norm = _normalize_caller_id(caller_id)
-        norm_expr = "LTRIM(REPLACE(REPLACE(LOWER(caller_id), ' ', ''), '-', ''), '+')"
+        norm = normalize_caller_id(caller_id)
         with self._db.connection() as conn:
             if status is not None:
                 rows = conn.execute(
                     f"""
                     SELECT {_BOOKING_COLUMNS}
                     FROM scheduling_bookings
-                    WHERE (caller_id = ? OR {norm_expr} = ?) AND status = ?
+                    WHERE (caller_id_norm = ? OR caller_id = ?) AND status = ?
                     ORDER BY start_at ASC
                     """,
-                    (caller_id, norm, status),
+                    (norm, caller_id, status),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     f"""
                     SELECT {_BOOKING_COLUMNS}
                     FROM scheduling_bookings
-                    WHERE caller_id = ? OR {norm_expr} = ?
+                    WHERE caller_id_norm = ? OR caller_id = ?
                     ORDER BY start_at ASC
                     """,
-                    (caller_id, norm),
+                    (norm, caller_id),
                 ).fetchall()
             return [dict(r) for r in rows]
 
-    def busy_intervals(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:
+    def busy_intervals(
+        self, start: datetime, end: datetime, *, provider: str | None = None
+    ) -> list[tuple[datetime, datetime]]:
         with self._db.connection() as conn:
-            rows = conn.execute(
-                """
-                SELECT start_at, end_at
-                FROM scheduling_bookings
-                WHERE status = 'confirmed' AND start_at < ? AND end_at > ?
-                """,
-                (end.isoformat(), start.isoformat()),
-            ).fetchall()
+            if provider is not None:
+                rows = conn.execute(
+                    """
+                    SELECT start_at, end_at
+                    FROM scheduling_bookings
+                    WHERE status = 'confirmed' AND provider = ? AND start_at < ? AND end_at > ?
+                    """,
+                    (provider, end.isoformat(), start.isoformat()),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT start_at, end_at
+                    FROM scheduling_bookings
+                    WHERE status = 'confirmed' AND start_at < ? AND end_at > ?
+                    """,
+                    (end.isoformat(), start.isoformat()),
+                ).fetchall()
             return [
                 (datetime.fromisoformat(r["start_at"]), datetime.fromisoformat(r["end_at"]))
                 for r in rows
@@ -174,22 +202,23 @@ class SQLiteSchedulingRepository:
                 """
                 SELECT 1
                 FROM scheduling_bookings
-                WHERE status = 'confirmed' AND start_at < ? AND end_at > ?
+                WHERE status = 'confirmed' AND provider = ? AND start_at < ? AND end_at > ?
                 LIMIT 1
                 """,
-                (end_iso, start_iso),
+                (provider, end_iso, start_iso),
             ).fetchone()
             if overlap is not None:
                 raise ResourceConflictError("That time slot is already booked.")
 
+            caller_norm = normalize_caller_id(caller_id) if caller_id else None
             try:
                 conn.execute(
                     """
                     INSERT INTO scheduling_bookings (
-                        booking_id, idempotency_key, request_id, event_id, caller_id,
+                        booking_id, idempotency_key, request_id, event_id, caller_id, caller_id_norm,
                         caller_name, provider, purpose, start_at, end_at, attendee_email,
                         status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)
                     """,
                     (
                         booking_id,
@@ -197,6 +226,7 @@ class SQLiteSchedulingRepository:
                         request_id,
                         event_id,
                         caller_id,
+                        caller_norm,
                         caller_name,
                         provider,
                         purpose,
@@ -250,17 +280,21 @@ class SQLiteSchedulingRepository:
             if current["status"] == "cancelled":
                 raise ResourceConflictError("Cancelled bookings cannot be rescheduled.")
 
+            cur_provider = (
+                current["provider"] if "provider" in current.keys() else "Dr. Anil Sharma"
+            )
             overlap = conn.execute(
                 """
                 SELECT 1
                 FROM scheduling_bookings
                 WHERE status = 'confirmed'
                   AND booking_id != ?
+                  AND provider = ?
                   AND start_at < ?
                   AND end_at > ?
                 LIMIT 1
                 """,
-                (booking_id, end_iso, start_iso),
+                (booking_id, cur_provider, end_iso, start_iso),
             ).fetchone()
             if overlap is not None:
                 raise ResourceConflictError("The requested new time slot is already booked.")

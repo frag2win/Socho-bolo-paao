@@ -20,6 +20,7 @@ from app.core.errors import ErrorCode
 from app.core.exceptions import AppError
 from app.core.logging import get_logger
 from app.features.scheduling.interfaces import CalendarGateway, SchedulingRepository
+from app.features.scheduling.repository import normalize_caller_id
 from app.features.scheduling.schemas import business_window, format_slot, free_slots, parse_slot
 
 logger = get_logger(__name__)
@@ -50,16 +51,27 @@ class DefaultSchedulingService:
         self._now_fn = now_fn or (lambda z: datetime.now(z))
 
     def _combined_busy_intervals(
-        self, start: datetime, end: datetime
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        provider: str | None = None,
+        exclude_interval: tuple[datetime, datetime] | None = None,
     ) -> list[tuple[datetime, datetime]]:
         busy: list[tuple[datetime, datetime]] = []
         if (
             self._repository is not None
             and getattr(self._calendar, "_repository", None) is not self._repository
         ):
-            busy.extend(self._repository.busy_intervals(start, end))
+            try:
+                busy.extend(self._repository.busy_intervals(start, end, provider=provider))
+            except TypeError:
+                busy.extend(self._repository.busy_intervals(start, end))
         if self._calendar is not None:
             busy.extend(self._calendar.busy_intervals(start, end))
+        if exclude_interval is not None:
+            ex_s, ex_e = exclude_interval
+            busy = [(b0, b1) for b0, b1 in busy if not (b0 == ex_s and b1 == ex_e)]
         return busy
 
     def _alternatives(self, day: date, duration: timedelta, *, limit: int = 3) -> list[datetime]:
@@ -96,7 +108,13 @@ class DefaultSchedulingService:
         return found[:limit]
 
     def _evaluate_slot(
-        self, day_str: str, time_str: str | None, duration_minutes: int
+        self,
+        day_str: str,
+        time_str: str | None,
+        duration_minutes: int,
+        *,
+        provider: str | None = None,
+        exclude_interval: tuple[datetime, datetime] | None = None,
     ) -> tuple[bool, str, datetime | None]:
         duration = timedelta(minutes=duration_minutes)
         try:
@@ -155,7 +173,12 @@ class DefaultSchedulingService:
         elif not window or start < window[0] or start + duration > window[1]:
             reason = "That time is outside business hours."
         elif free_slots(
-            self._combined_busy_intervals(start, start + duration),
+            self._combined_busy_intervals(
+                start,
+                start + duration,
+                provider=provider,
+                exclude_interval=exclude_interval,
+            ),
             start,
             start + duration,
             duration,
@@ -192,7 +215,10 @@ class DefaultSchedulingService:
     ) -> ToolResult:
         try:
             available, message, start = self._evaluate_slot(
-                request.date, request.time, request.duration_minutes
+                request.date,
+                request.time,
+                request.duration_minutes,
+                provider=request.provider,
             )
             offered_slots: list[dict[str, str]] = []
             if available and start is not None:
@@ -267,7 +293,10 @@ class DefaultSchedulingService:
 
         try:
             available, message, start = self._evaluate_slot(
-                request.date, request.time, request.duration_minutes
+                request.date,
+                request.time,
+                request.duration_minutes,
+                provider=request.provider,
             )
             if not available or start is None:
                 if self._repository is not None:
@@ -397,7 +426,9 @@ class DefaultSchedulingService:
                 ErrorCode.RESOURCE_NOT_FOUND,
                 f"Booking '{request.booking_id}' was not found.",
             )
-        if current.get("caller_id") != ctx.caller_id:
+        if normalize_caller_id(current.get("caller_id") or "") != normalize_caller_id(
+            ctx.caller_id or ""
+        ):
             return ToolResult.failure(
                 ErrorCode.AUTHORIZATION_DENIED,
                 "You are not authorized to modify this booking.",
@@ -411,27 +442,39 @@ class DefaultSchedulingService:
 
         try:
             available, message, new_start = self._evaluate_slot(
-                request.new_date, request.new_time, duration_minutes
+                request.new_date,
+                request.new_time,
+                duration_minutes,
+                provider=current.get("provider"),
+                exclude_interval=(cur_start, cur_end),
             )
             if not available or new_start is None:
                 return ToolResult.failure(
                     ErrorCode.RESOURCE_CONFLICT, f"Not rescheduled. {message}"
                 )
 
-            if self._calendar is not None and current.get("event_id"):
-                ev_id = str(current["event_id"])
-                if not ev_id.startswith("local-"):
-                    self._calendar.update_event(
-                        ev_id,
-                        start=new_start,
-                        duration=timedelta(minutes=duration_minutes),
-                    )
-
             updated = self._repository.reschedule_booking(
                 booking_id=request.booking_id,
                 new_start_at=new_start,
                 new_end_at=new_start + timedelta(minutes=duration_minutes),
             )
+            if self._calendar is not None and current.get("event_id"):
+                ev_id = str(current["event_id"])
+                if not ev_id.startswith("local-"):
+                    try:
+                        self._calendar.update_event(
+                            ev_id,
+                            start=new_start,
+                            duration=timedelta(minutes=duration_minutes),
+                        )
+                    except Exception:
+                        # Roll back SQLite if Google Calendar update fails
+                        self._repository.reschedule_booking(
+                            booking_id=request.booking_id,
+                            new_start_at=cur_start,
+                            new_end_at=cur_end,
+                        )
+                        raise
             return ToolResult.success(
                 {
                     "booking_id": updated["booking_id"],
@@ -473,7 +516,9 @@ class DefaultSchedulingService:
                 ErrorCode.RESOURCE_NOT_FOUND,
                 f"Booking '{request.booking_id}' was not found.",
             )
-        if current.get("caller_id") != ctx.caller_id:
+        if normalize_caller_id(current.get("caller_id") or "") != normalize_caller_id(
+            ctx.caller_id or ""
+        ):
             return ToolResult.failure(
                 ErrorCode.AUTHORIZATION_DENIED,
                 "You are not authorized to cancel this booking.",

@@ -85,11 +85,15 @@ class GoogleCalendarClient:
         return creds
 
     def _service(self) -> Any:
-        # googleapiclient services aren't thread-safe; cache one per thread.
+        # googleapiclient services aren't thread-safe; cache one per thread and
+        # rebuild if credentials were refreshed/rotated.
+        creds = self.get_credentials()
         svc = getattr(self._local, "service", None)
-        if svc is None:
-            svc = build("calendar", "v3", credentials=self.get_credentials(), cache_discovery=False)
+        svc_creds = getattr(self._local, "service_creds", None)
+        if svc is None or svc_creds is not creds:
+            svc = build("calendar", "v3", credentials=creds, cache_discovery=False)
             self._local.service = svc
+            self._local.service_creds = creds
         return svc
 
     def busy_intervals(self, start: datetime, end: datetime) -> list[tuple[datetime, datetime]]:

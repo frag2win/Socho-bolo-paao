@@ -107,46 +107,48 @@ def create_agent_server(
 
         async def _on_shutdown() -> None:
             timer.cancel()
-            log_session_usage(cost_logger, settings)
-            transcript = extract_transcript(session)
-            if not transcript:
-                return
-            ended = datetime.now(settings.calendar.tz)
-            secs = int((ended - started).total_seconds())
             try:
-                summary = await summarize_call(session.llm, transcript)
-            except Exception:
-                logger.exception("call summary failed")
-                summary = "Outcome: Completed (summary unavailable)"
-            summary += f"\nCall length: {secs // 60}m {secs % 60}s"
-            logger.info("call summary", extra={"extra_fields": {"summary": summary}})
-            state = orchestrator.get_state(session_id)
-            try:
-                await asyncio.to_thread(
-                    conversation_store.save_conversation,
-                    session_id=session_id,
-                    caller_id=state.caller_id,
-                    started_at=started,
-                    ended_at=ended,
-                    duration_seconds=secs,
-                    summary=summary,
-                    transcript=transcript,
-                    booked_event_ids=list(scheduler.booked_event_ids),
-                )
-            except Exception:
-                logger.exception("failed to persist voice conversation")
-            for event_id in scheduler.booked_event_ids:
-                req_ctx = RequestContext(
-                    request_id=str(uuid.uuid4()),
-                    session_id=session_id,
-                )
-                await asyncio.to_thread(
-                    orchestrator.attach_call_summary,
-                    req_ctx,
-                    event_id=event_id,
-                    summary=summary,
-                )
-            orchestrator.end_session(session_id)
+                log_session_usage(cost_logger, settings)
+                transcript = extract_transcript(session)
+                if not transcript:
+                    return
+                ended = datetime.now(settings.calendar.tz)
+                secs = int((ended - started).total_seconds())
+                try:
+                    summary = await summarize_call(session.llm, transcript)
+                except Exception:
+                    logger.exception("call summary failed")
+                    summary = "Outcome: Completed (summary unavailable)"
+                summary += f"\nCall length: {secs // 60}m {secs % 60}s"
+                logger.info("call summary", extra={"extra_fields": {"summary": summary}})
+                state = orchestrator.get_state(session_id)
+                try:
+                    await asyncio.to_thread(
+                        conversation_store.save_conversation,
+                        session_id=session_id,
+                        caller_id=state.caller_id,
+                        started_at=started,
+                        ended_at=ended,
+                        duration_seconds=secs,
+                        summary=summary,
+                        transcript=transcript,
+                        booked_event_ids=list(scheduler.booked_event_ids),
+                    )
+                except Exception:
+                    logger.exception("failed to persist voice conversation")
+                for event_id in scheduler.booked_event_ids:
+                    req_ctx = RequestContext(
+                        request_id=str(uuid.uuid4()),
+                        session_id=session_id,
+                    )
+                    await asyncio.to_thread(
+                        orchestrator.attach_call_summary,
+                        req_ctx,
+                        event_id=event_id,
+                        summary=summary,
+                    )
+            finally:
+                orchestrator.end_session(session_id)
 
         ctx.add_shutdown_callback(_on_shutdown)
         await session.generate_reply(
