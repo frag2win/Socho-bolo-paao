@@ -53,7 +53,10 @@ class DefaultSchedulingService:
         self, start: datetime, end: datetime
     ) -> list[tuple[datetime, datetime]]:
         busy: list[tuple[datetime, datetime]] = []
-        if self._repository is not None:
+        if (
+            self._repository is not None
+            and getattr(self._calendar, "_repo", None) is not self._repository
+        ):
             busy.extend(self._repository.busy_intervals(start, end))
         if self._calendar is not None:
             busy.extend(self._calendar.busy_intervals(start, end))
@@ -195,8 +198,12 @@ class DefaultSchedulingService:
                     }
                 )
             else:
+                try:
+                    parsed_day = date.fromisoformat(request.date)
+                except ValueError:
+                    return ToolResult.failure(ErrorCode.VALIDATION_ERROR, message)
                 alts = self._alternatives(
-                    date.fromisoformat(request.date),
+                    parsed_day,
                     timedelta(minutes=request.duration_minutes),
                     limit=4,
                 )

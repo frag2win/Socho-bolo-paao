@@ -19,6 +19,7 @@ from app.features.scheduling.adapters.local_calendar import LocalCalendarGateway
 from app.features.scheduling.interfaces import CalendarGateway
 from app.features.scheduling.repository import SQLiteSchedulingRepository
 from app.infrastructure.calendar.google_calendar import GoogleCalendarClient
+from app.infrastructure.database.conversations import SQLiteConversationStore
 from app.infrastructure.database.sqlite import SQLiteDatabase
 
 
@@ -70,11 +71,15 @@ def build_production_container(
         repository=scheduling_repo,
     )
 
+    conversation_store = SQLiteConversationStore(db)
+    conversation_store.initialize()
+
     return ServiceContainer(
         scheduling=scheduling_service,
         knowledge=build_knowledge_service(),
         handoff=handoff_service,
         mcp=build_mcp_adapter(enabled=settings.mcp.enabled),
+        conversation_store=conversation_store,
     )
 
 

@@ -20,4 +20,4 @@ def test_free_slots_not_before():
 
 def test_weekends_closed():
     assert cal.business_window(date(2026, 10, 24)) is None  # Saturday
-    assert cal.business_window(date(2026, 10, 27)) == (at(9), at(17))
+    assert cal.business_window(date(2026, 10, 27)) == (at(cal.OPEN_HOUR), at(cal.CLOSE_HOUR))

@@ -13,6 +13,13 @@ from pydantic import BaseModel, Field, SecretStr, field_validator
 from app.core.exceptions import ConfigurationError
 
 Environment = Literal["development", "test", "production"]
+AGENT_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _resolve_agent_path(raw: str) -> Path:
+    """Resolve relative paths against the agent project root."""
+    p = Path(raw)
+    return p if p.is_absolute() else AGENT_ROOT / p
 
 
 class AppSettings(BaseModel):
@@ -147,8 +154,10 @@ class Settings(BaseModel):
             calendar=GoogleCalendarSettings(
                 timezone=os.getenv("TIMEZONE", "Asia/Kolkata"),
                 calendar_id=os.getenv("CALENDAR_ID", "primary"),
-                credentials_file=Path(os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")),
-                token_file=Path(os.getenv("GOOGLE_TOKEN_FILE", "token.json")),
+                credentials_file=_resolve_agent_path(
+                    os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")
+                ),
+                token_file=_resolve_agent_path(os.getenv("GOOGLE_TOKEN_FILE", "token.json")),
                 token_json=SecretStr(os.getenv("GOOGLE_TOKEN_JSON", "")),
                 open_hour=int(os.getenv("BUSINESS_OPEN_HOUR", "9")),
                 close_hour=int(os.getenv("BUSINESS_CLOSE_HOUR", "18")),
@@ -159,7 +168,9 @@ class Settings(BaseModel):
                 in ("1", "true", "yes"),
             ),
             database=DatabaseSettings(
-                sqlite_path=Path(os.getenv("DATABASE_PATH", "data/socho_bolo_pao.db")),
+                sqlite_path=_resolve_agent_path(
+                    os.getenv("DATABASE_PATH", "data/socho_bolo_pao.db")
+                ),
                 busy_timeout_ms=int(os.getenv("DATABASE_BUSY_TIMEOUT_MS", "5000")),
             ),
             mcp=McpSettings(

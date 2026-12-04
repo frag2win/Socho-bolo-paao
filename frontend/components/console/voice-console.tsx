@@ -269,7 +269,15 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
   } | null>(null);
 
   const [bookings, setBookings] = useState<BookingItem[]>([]);
-  const [calMonth, setCalMonth] = useState(() => new Date(2026, 11, 1));
+  const [calMonth, setCalMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [handoffInfo, setHandoffInfo] = useState<{
+    count: number;
+    humanAgentOnline: boolean;
+    fallbackMessage: string | null;
+  }>({ count: 0, humanAgentOnline: false, fallbackMessage: null });
   const [selectedDateIso, setSelectedDateIso] = useState<string | null>(null);
   const [ragMessages, setRagMessages] = useState<RagChatMessage[]>([]);
   const [ragQuery, setRagQuery] = useState('');
@@ -301,7 +309,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
     requestPermissions: isConnected,
   });
 
-  // Initial load from GET /api/bookings
+  // Initial load from GET /api/bookings and GET /api/handoffs
   useEffect(() => {
     let active = true;
     fetch('/api/bookings')
@@ -314,6 +322,26 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
       .catch(() => {
         // Fallback silently to empty list if route unavailable
       });
+    fetch('/api/handoffs')
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            handoffs?: unknown[];
+            humanAgentOnline?: boolean;
+            fallbackMessage?: string | null;
+          } | null
+        ) => {
+          if (active && data) {
+            setHandoffInfo({
+              count: Array.isArray(data.handoffs) ? data.handoffs.length : 0,
+              humanAgentOnline: Boolean(data.humanAgentOnline),
+              fallbackMessage: data.fallbackMessage ?? null,
+            });
+          }
+        }
+      )
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -833,6 +861,57 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                   )}
 
                   {/* 1. BIG MIC (Starts centered; glides UP and scales smoothly when active) */}
+                  {(inlineCards.slotsOffered ||
+                    inlineCards.latestBooking ||
+                    inlineCards.callbackRequested ||
+                    handoffInfo.count > 0) && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mb-5 grid w-full max-w-[640px] gap-2.5"
+                    >
+                      {inlineCards.slotsOffered && (
+                        <div className="rounded-xl border border-[#405b48]/20 bg-[#fffdf8] px-4 py-3 text-left">
+                          <div className="font-mono text-[10px] tracking-[0.1em] text-[#405b48] uppercase">
+                            Open Slots · {inlineCards.slotsOffered.date}
+                          </div>
+                          <div className="mt-2 flex flex-wrap gap-1.5">
+                            {inlineCards.slotsOffered.slots.map((slot) => (
+                              <span
+                                key={slot}
+                                className="rounded-full border border-[#405b48]/25 bg-[#dfe8dc] px-2.5 py-1 font-mono text-[11px] font-medium text-[#2c4735]"
+                              >
+                                {slot}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {inlineCards.latestBooking && (
+                        <div className="rounded-xl border border-[#405b48]/25 bg-[#dfe8dc]/60 px-4 py-3 text-left">
+                          <div className="font-mono text-[10px] tracking-[0.1em] text-[#405b48] uppercase">
+                            Latest Booking · {inlineCards.latestBooking.status}
+                          </div>
+                          <div className="mt-1 text-[13px] font-semibold text-[#252c2a]">
+                            {inlineCards.latestBooking.service} — {inlineCards.latestBooking.date}{' '}
+                            {inlineCards.latestBooking.time}
+                          </div>
+                        </div>
+                      )}
+                      {(inlineCards.callbackRequested || handoffInfo.count > 0) && (
+                        <div className="rounded-xl border border-[#c59557]/30 bg-[#fffdf8] px-4 py-3 text-left">
+                          <div className="font-mono text-[10px] tracking-[0.1em] text-[#8b5b22] uppercase">
+                            Human Handoff Queue ({handoffInfo.count || 1}) ·{' '}
+                            {handoffInfo.humanAgentOnline ? 'Online' : 'Offline Fallback'}
+                          </div>
+                          <div className="mt-1 text-[12.5px] text-[#555e57]">
+                            {inlineCards.callbackRequested?.summary ||
+                              handoffInfo.fallbackMessage ||
+                              'Callback ticket queued for follow-up.'}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="flex flex-col items-center gap-3.5 transition-transform duration-300 ease-out">
                     <button
                       type="button"
@@ -1309,12 +1388,17 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => {
+                                  onClick={async () => {
                                     setBookings((prev) =>
                                       prev.map((x) =>
                                         x.id === b.id ? { ...x, status: 'Cancelled' } : x
                                       )
                                     );
+                                    await fetch('/api/bookings', {
+                                      method: 'DELETE',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ id: b.id }),
+                                    }).catch(() => {});
                                     toast(`Cancelled appointment with ${b.provider}.`);
                                   }}
                                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
@@ -1366,7 +1450,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
             </div>
             <form
               className="grid gap-3"
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 const fd = new FormData(e.currentTarget);
                 const provider = String(fd.get('provider') || '').trim();
@@ -1374,7 +1458,13 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                 const date = String(fd.get('date') || '').trim();
                 const time = String(fd.get('time') || '').trim();
                 const note = String(fd.get('note') || '').trim() || 'Arrive 10 mins early';
-                const newItem: BookingItem = {
+                const res = await fetch('/api/bookings', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ provider, service, date, time }),
+                }).catch(() => null);
+                const data = res && res.ok ? await res.json().catch(() => null) : null;
+                const newItem: BookingItem = data?.booking ?? {
                   id: `APT-${4090 + bookings.length}`,
                   provider,
                   service,
@@ -1393,7 +1483,8 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                 <input
                   name="provider"
                   required
-                  placeholder="Specialist or provider name"
+                  defaultValue="Dr. Anil Sharma"
+                  placeholder="Dr. Anil Sharma or Priya Rao"
                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
                 />
               </label>
@@ -1402,7 +1493,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                 <input
                   name="service"
                   required
-                  defaultValue="General Consultation"
+                  defaultValue="Dental Checkup"
                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
                 />
               </label>
@@ -1412,7 +1503,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                   name="date"
                   type="date"
                   required
-                  defaultValue="2026-12-04"
+                  defaultValue={new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)}
                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
                 />
               </label>
@@ -1478,7 +1569,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
             </div>
             <form
               className="grid gap-3"
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 const fd = new FormData(e.currentTarget);
                 const newDate = String(fd.get('date') || '');
@@ -1490,6 +1581,16 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                       : x
                   )
                 );
+                await fetch('/api/bookings', {
+                  method: 'PATCH',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    id: rescheduleTarget.id,
+                    date: newDate,
+                    time: newTime,
+                    status: 'Rescheduled',
+                  }),
+                }).catch(() => {});
                 toast(`Rescheduled ${rescheduleTarget.provider} to ${newTime}.`);
                 setRescheduleTarget(null);
               }}

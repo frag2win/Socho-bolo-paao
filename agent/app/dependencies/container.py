@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from app.contracts.handoff import HandoffService
 from app.contracts.knowledge import KnowledgeService
@@ -22,3 +23,4 @@ class ServiceContainer:
     knowledge: KnowledgeService | None = None
     handoff: HandoffService | None = None
     mcp: McpAdapter | None = None
+    conversation_store: Any = None

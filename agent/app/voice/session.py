@@ -64,6 +64,8 @@ def create_agent_server(
     orchestrator = VoiceOrchestrator(services)
     cost_logger = CostLogger()
     if conversation_store is None:
+        conversation_store = services.conversation_store
+    if conversation_store is None:
         db = SQLiteDatabase(
             settings.database.sqlite_path,
             busy_timeout_ms=settings.database.busy_timeout_ms,

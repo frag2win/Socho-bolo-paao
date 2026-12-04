@@ -5,25 +5,22 @@ Run `uv run python calendar_client.py` once to sign in; it saves token.json.
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timedelta
-from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
-from app.core.config import GoogleCalendarSettings
+from app.core.config import GoogleCalendarSettings, Settings
 from app.features.scheduling.schemas import business_window as _business_window
 from app.features.scheduling.schemas import free_slots as _free_slots
 from app.infrastructure.calendar.google_calendar import SCOPES, GoogleCalendarClient
 
-HERE = Path(__file__).parent
-TOKEN_FILE = HERE / "token.json"
-CREDENTIALS_FILE = HERE / "credentials.json"
+_cfg = Settings.from_env().calendar
+TOKEN_FILE = _cfg.token_file
+CREDENTIALS_FILE = _cfg.credentials_file
 
-TZ = ZoneInfo(os.getenv("TIMEZONE", "America/New_York"))
-CALENDAR_ID = os.getenv("CALENDAR_ID", "primary")
-OPEN_HOUR, CLOSE_HOUR = 9, 17
-SLOT_STEP = timedelta(minutes=30)
+TZ = _cfg.tz
+CALENDAR_ID = _cfg.calendar_id
+OPEN_HOUR, CLOSE_HOUR = _cfg.open_hour, _cfg.close_hour
+SLOT_STEP = timedelta(minutes=_cfg.slot_minutes)
 
 _default_client: GoogleCalendarClient | None = None
 

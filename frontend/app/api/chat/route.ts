@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { getKbPath, withSqliteDb } from '@/lib/server-db';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,11 +41,7 @@ interface KbPayload {
   }>;
   providers?: Array<{ name?: string; role?: string; bio?: string }>;
   policies?: Array<{ title?: string; content?: string }>;
-}
-
-function getDbPath(): string {
-  const defaultPath = resolve(process.cwd(), '..', 'agent', 'data', 'socho_bolo_pao.db');
-  return process.env.DATABASE_PATH ? resolve(process.env.DATABASE_PATH) : defaultPath;
+  faqs?: Array<{ question?: string; answer?: string }>;
 }
 
 async function readSqliteData(): Promise<{
@@ -58,14 +54,9 @@ async function readSqliteData(): Promise<{
     status: string | null;
   }>;
 }> {
-  const dbPath = getDbPath();
-  if (!existsSync(dbPath)) {
-    return { conversations: [], bookings: [] };
-  }
-  try {
-    const sqliteMod = await import('node:sqlite');
-    const db = new sqliteMod.DatabaseSync(dbPath, { open: true, readOnly: true });
-    try {
+  return withSqliteDb(
+    true,
+    (db) => {
       let conversations: StoredConversation[] = [];
       let bookings: Array<{
         booking_id: string | null;
@@ -103,26 +94,14 @@ async function readSqliteData(): Promise<{
       }
 
       return { conversations, bookings };
-    } finally {
-      db.close();
-    }
-  } catch {
-    return { conversations: [], bookings: [] };
-  }
+    },
+    { conversations: [], bookings: [] }
+  );
 }
 
 function loadKbChunks(): RagChunk[] {
-  const kbPath = resolve(
-    process.cwd(),
-    '..',
-    'agent',
-    'app',
-    'infrastructure',
-    'knowledge',
-    'data',
-    'kb.json'
-  );
-  if (!existsSync(kbPath)) return [];
+  const kbPath = getKbPath();
+  if (!kbPath) return [];
 
   try {
     const raw = JSON.parse(readFileSync(kbPath, 'utf-8')) as KbPayload;

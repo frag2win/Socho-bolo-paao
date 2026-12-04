@@ -187,7 +187,11 @@ class Scheduler(Agent):
             await self._publish_ui_event(
                 {
                     "type": "slots_offered",
-                    "slots": result.data["slots"],
+                    "date": date,
+                    "provider": "Dr. Anil Sharma",
+                    "slots": [
+                        str(s.get("time") or s.get("label") or "") for s in result.data["slots"]
+                    ],
                 }
             )
         return _spoken_message(
@@ -218,12 +222,13 @@ class Scheduler(Agent):
             email: Caller's email for a calendar invite, if they gave one.
             phone: Caller's phone number (stored as caller_id for future lookup/reschedule/cancel).
         """
+        state = self._orchestrator.get_state(self._session_id)
         if phone and phone.strip():
-            self._orchestrator.get_state(self._session_id).set_verified_caller(phone.strip())
-        elif (
-            email and email.strip() and not self._orchestrator.get_state(self._session_id).caller_id
-        ):
-            self._orchestrator.get_state(self._session_id).set_verified_caller(email.strip())
+            state.set_verified_caller(phone.strip())
+        elif email and email.strip() and not state.caller_id:
+            state.set_verified_caller(email.strip())
+        elif not state.caller_id and name.strip():
+            state.set_verified_caller(name.strip())
         req_ctx = self._new_context()
         self._orchestrator.update_booking_draft(
             self._session_id,
