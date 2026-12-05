@@ -8,7 +8,7 @@ Built on [LiveKit Agents](https://docs.livekit.io/agents) for real-time audio an
 
 - **Understands natural speech & English/Hindi switching:** Uses Deepgram Nova-3 (`multi`) STT and conversation state tracking (`ConversationState`) to switch smoothly between English and Hindi.
 - **Manages multi-turn conversations & corrections:** Asks one question at a time, honors spelled-out names, invalidates stale confirmations on mid-turn corrections, and confirms once before booking, rescheduling, or cancelling.
-- **Full scheduling lifecycle with concurrency protection:** Checks real availability (SQLite + Google Calendar), prevents double-bookings via `BEGIN IMMEDIATE` transactions and `idempotency_key`, and enforces `RequestContext.is_verified` before listing, rescheduling, or cancelling bookings.
+- **Full scheduling lifecycle with concurrency protection:** Checks real availability per provider (`Dr. Anil Sharma`, `Priya Rao`) across SQLite + Google Calendar, prevents double-bookings via `BEGIN IMMEDIATE` transactions and `idempotency_key`, normalizes caller IDs, and enforces `RequestContext.is_verified` before listing, rescheduling, or cancelling bookings.
 - **Grounded Knowledge Base (RAG) & Read-Only MCP:** Answers business, service, and provider questions strictly from the validated JSON knowledge catalog with an `"I don't have that information."` fallback, and exposes `get_business_hours`, `get_service_information`, and `get_provider_information` via MCP.
 - **Human Handoff Persistence:** Escalates unresolved requests into a SQLite `handoff_requests` queue.
 - **Post-call summaries:** Summarizes each call at shutdown and attaches it to booked events.
@@ -42,7 +42,7 @@ flowchart LR
 | Speech to text | Deepgram Nova-3 (`multi`) | Streaming multilingual STT supporting English & Hindi switching |
 | Turn detection | LiveKit turn detector + VAD | Knows when the caller has finished, even mid-sentence pauses; supports barge-in |
 | LLM | Groq Llama 3.3 70B (`groq/llama-3.3-70b-versatile`) | Fast multi-turn tool calling (swappable to Gemini Flash via `LLM_MODEL`) |
-| Text to speech | Deepgram Aura 2 (`deepgram/aura-2`) | Low-latency streaming TTS |
+| Text to speech | Cartesia Sonic 3 (`cartesia/sonic-3`) | Low-latency streaming multilingual TTS (English & Hindi; swappable via `TTS_MODEL`) |
 | Calendar & Persistence | SQLite + Google Calendar API v3 (OAuth) | Atomic double-booking protection + real Google Calendar sync |
 
 All models go through LiveKit Inference, so one LiveKit API key covers the whole voice pipeline. Each model can be swapped with an environment variable (see [Configuration](#configuration)).
@@ -88,8 +88,11 @@ agent/
   tests/               unit/, contracts/, architecture/, integration/
   calendar_client.py   Google Calendar OAuth helper & facade
   Dockerfile           image for LiveKit Cloud
-frontend/              Next.js voice UI (based on LiveKit's agent-starter-react)
+frontend/              Next.js voice console (Live Voice Call, Live Conversation RAG, Calendar & Bookings)
   app/api/token/       issues LiveKit tokens, dispatches the agent, rate limits
+  app/api/bookings/    SQLite + Google Calendar CRUD with overlap & conflict checks
+  app/api/chat/        RAG chat & saved voice call history/summaries
+  app/api/handoffs/    human handoff queue & online/offline status
 ```
 
 ## Running locally
