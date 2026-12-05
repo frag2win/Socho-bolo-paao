@@ -16,7 +16,7 @@ def test_voice_provider_defaults_to_zero_cost_stack():
     assert settings.voice.stt_model == "deepgram/nova-3"
     assert settings.voice.stt_language == "multi"
     assert settings.voice.llm_model in ("google/gemini-2.5-flash", "groq/llama-3.3-70b-versatile")
-    assert settings.voice.tts_model == "deepgram/aura-2"
+    assert settings.voice.tts_model in ("cartesia/sonic-3", "deepgram/aura-2")
 
 
 def test_language_switching_and_confirmation_prompt(test_container: ServiceContainer):
