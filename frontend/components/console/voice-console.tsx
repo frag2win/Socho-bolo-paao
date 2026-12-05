@@ -733,13 +733,16 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
             </p>
           </div>
 
-          <Link
+          <a
             href="/"
+            onClick={() => {
+              if (isConnected) end();
+            }}
             className="inline-flex w-fit items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-xs font-medium text-[#77796f] transition-colors hover:bg-[#252c2a]/5 hover:text-[#252c2a]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>Back to Landing</span>
-          </Link>
+          </a>
 
           <div className="flex items-center gap-2.5 border-t border-[#252c2a]/10 px-1.5 pt-3">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#405b48] font-serif text-sm font-semibold text-[#fffdf8]">
