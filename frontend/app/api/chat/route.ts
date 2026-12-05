@@ -27,6 +27,7 @@ interface RagChunk {
   label: string;
   text: string;
   excerpt: string;
+  recencyWeight?: number;
   tokenCounts?: Map<string, number>;
 }
 
@@ -253,6 +254,20 @@ function tokenize(text: string): string[] {
   return out;
 }
 
+function formatCallLabel(startedAt: string): string {
+  if (!startedAt) return 'Voice Call · Recent';
+  const datePart = startedAt.slice(0, 10);
+  const d = new Date(startedAt);
+  if (Number.isNaN(d.getTime())) return `Voice Call · ${datePart}`;
+  const timePart = d.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZone: process.env.TIMEZONE || 'Asia/Kolkata',
+  });
+  return `Voice Call · ${datePart} · ${timePart}`;
+}
+
 function rankChunks(
   query: string,
   chunks: RagChunk[],
@@ -260,6 +275,7 @@ function rankChunks(
 ): Array<RagChunk & { score: number }> {
   const qTokens = tokenize(query);
   if (!qTokens.length || !chunks.length) return [];
+  const wantsRecent = /\b(last|latest|recent|previous|earlier)\b/i.test(query);
 
   const docCounters = chunks.map((c) => {
     if (c.tokenCounts) return c.tokenCounts;
@@ -306,8 +322,10 @@ function rankChunks(
     }
     const dNorm = Math.sqrt(dNormSq);
     if (dNorm === 0) return;
-    const score = dot / (qNorm * dNorm);
-    if (score > 0.08) {
+    const baseScore = dot / (qNorm * dNorm);
+    const recencyBoost = (chunk.recencyWeight ?? 0) * (wantsRecent ? 0.35 : 0.05);
+    const score = baseScore + recencyBoost;
+    if (baseScore > 0.08 || (wantsRecent && (chunk.recencyWeight ?? 0) > 0)) {
       scored.push({ ...chunk, score });
     }
   });
@@ -353,15 +371,15 @@ export async function POST(req: Request) {
       });
     }
 
-    for (const c of conversations) {
-      const dateLabel = c.started_at ? c.started_at.slice(0, 10) : 'Recent';
+    conversations.forEach((c, idx) => {
       chunks.push({
         kind: 'call',
-        label: `Voice Call · ${dateLabel}`,
+        label: formatCallLabel(c.started_at),
         text: `voice call summary transcript ${c.summary}\n${c.transcript}`,
         excerpt: c.summary || c.transcript.slice(0, 260),
+        recencyWeight: Math.max(0, 1 - idx * 0.15),
       });
-    }
+    });
 
     for (const b of bookings) {
       const text = `Upcoming scheduled appointment booking ${b.booking_id || ''} for ${b.caller_name}: ${b.purpose} on ${b.start_at} (${b.status || 'confirmed'}).`;
