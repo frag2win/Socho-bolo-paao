@@ -1387,20 +1387,21 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                         } ${cell.isMuted ? 'bg-[#f5f0e7] opacity-45' : 'bg-[#fffefa] hover:bg-[#f5f0e7]'}`}
                       >
                         <span>{cell.day}</span>
-                        {cell.dayBookings.slice(0, 2).map((b) => (
-                          <span
-                            key={b.id}
-                            className={`block w-full truncate rounded px-1 py-0.5 text-[9px] ${
-                              b.status === 'Cancelled'
-                                ? 'bg-[#f2e0d3] text-[#ad7558] line-through'
-                                : b.status === 'Rescheduled'
+                        {cell.dayBookings
+                          .filter((b) => b.status !== 'Cancelled')
+                          .slice(0, 2)
+                          .map((b) => (
+                            <span
+                              key={b.id}
+                              className={`block w-full truncate rounded px-1 py-0.5 text-[9px] ${
+                                b.status === 'Rescheduled'
                                   ? 'bg-[#e0e8e9] text-[#416068]'
                                   : 'bg-[#dfe8dc] text-[#405b48]'
-                            }`}
-                          >
-                            {b.time} {shortProviderName(b.provider)}
-                          </span>
-                        ))}
+                              }`}
+                            >
+                              {b.time} {shortProviderName(b.provider)}
+                            </span>
+                          ))}
                       </button>
                     );
                   })}
@@ -1433,22 +1434,25 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                   )}
                 </div>
 
-                {visibleBookings.length === 0 ? (
-                  <div className="py-8 text-center text-[13px] text-[#77796f]">
-                    {selectedDateIso
-                      ? `No appointments scheduled for ${formatFriendlyDate(selectedDateIso)}.`
-                      : 'No appointments yet. Start a voice call with Ava to book one.'}
-                  </div>
-                ) : (
-                  <div>
-                    {visibleBookings.map((b, idx) => {
-                      const isCancelled = b.status === 'Cancelled';
-                      return (
+                {(() => {
+                  const activeBookings = visibleBookings.filter((b) => b.status !== 'Cancelled');
+                  if (activeBookings.length === 0) {
+                    return (
+                      <div className="py-8 text-center text-[13px] text-[#77796f]">
+                        {selectedDateIso
+                          ? `No appointments scheduled for ${formatFriendlyDate(selectedDateIso)}.`
+                          : 'No appointments yet. Start a voice call with Ava to book one.'}
+                      </div>
+                    );
+                  }
+                  return (
+                    <div>
+                      {activeBookings.map((b, idx) => (
                         <div
                           key={b.id}
                           className={`flex flex-wrap items-start justify-between gap-4 py-4 ${
                             idx > 0 ? 'border-t border-[#252c2a]/10' : ''
-                          } ${isCancelled ? 'opacity-80' : ''}`}
+                          }`}
                         >
                           <div className="min-w-[240px] flex-1">
                             <b className="block font-serif text-[17px] font-semibold text-[#252c2a]">
@@ -1463,11 +1467,9 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                             <div className="mt-2">
                               <span
                                 className={`inline-flex rounded-full px-2.5 py-0.5 font-mono text-[10px] uppercase ${
-                                  b.status === 'Cancelled'
-                                    ? 'bg-[#f2e0d3] text-[#ad7558]'
-                                    : b.status === 'Rescheduled'
-                                      ? 'bg-[#e0e8e9] text-[#416068]'
-                                      : 'bg-[#dfe8dc] text-[#405b48]'
+                                  b.status === 'Rescheduled'
+                                    ? 'bg-[#e0e8e9] text-[#416068]'
+                                    : 'bg-[#dfe8dc] text-[#405b48]'
                                 }`}
                               >
                                 {b.status}
@@ -1476,76 +1478,117 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {!isCancelled ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => handleManageWithAva(b)}
-                                  className="rounded-[9px] border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 text-xs font-semibold text-[#324a39] hover:bg-[#d2e0ce]"
-                                >
-                                  Manage with Ava
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => downloadIcs(b)}
-                                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
-                                >
-                                  Add to Calendar (.ics)
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => copyForWhatsApp(b)}
-                                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
-                                >
-                                  Copy for WhatsApp
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setRescheduleTarget(b)}
-                                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
-                                >
-                                  Reschedule
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    const res = await fetch('/api/bookings', {
-                                      method: 'DELETE',
-                                      headers: { 'Content-Type': 'application/json' },
-                                      body: JSON.stringify({ id: b.id }),
-                                    }).catch(() => null);
-                                    if (!res || !res.ok) {
-                                      toast.error('Failed to cancel appointment.');
-                                      return;
-                                    }
-                                    setBookings((prev) =>
-                                      prev.map((x) =>
-                                        x.id === b.id ? { ...x, status: 'Cancelled' } : x
-                                      )
-                                    );
-                                    toast(`Cancelled appointment with ${b.provider}.`);
-                                  }}
-                                  className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
-                                >
-                                  Cancel
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => handleBookAgainWithAva(b)}
-                                className="rounded-[9px] border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 text-xs font-semibold text-[#324a39] hover:bg-[#d2e0ce]"
-                              >
-                                Book Again with Ava
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleManageWithAva(b)}
+                              className="rounded-[9px] border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 text-xs font-semibold text-[#324a39] hover:bg-[#d2e0ce]"
+                            >
+                              Manage with Ava
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => downloadIcs(b)}
+                              className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                            >
+                              Add to Calendar (.ics)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => copyForWhatsApp(b)}
+                              className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                            >
+                              Copy for WhatsApp
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRescheduleTarget(b)}
+                              className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                            >
+                              Reschedule
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await fetch('/api/bookings', {
+                                  method: 'DELETE',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({ id: b.id }),
+                                }).catch(() => null);
+                                if (!res || !res.ok) {
+                                  toast.error('Failed to cancel appointment.');
+                                  return;
+                                }
+                                setBookings((prev) =>
+                                  prev.map((x) =>
+                                    x.id === b.id ? { ...x, status: 'Cancelled' } : x
+                                  )
+                                );
+                                toast(`Cancelled appointment with ${b.provider}.`);
+                              }}
+                              className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-3 py-1.5 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                            >
+                              Cancel
+                            </button>
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      ))}
+                    </div>
+                  );
+                })()}
               </article>
+
+              {(() => {
+                const cancelledBookings = visibleBookings.filter((b) => b.status === 'Cancelled');
+                if (cancelledBookings.length === 0) return null;
+                return (
+                  <article className="mt-5 rounded-[14px] border border-[#252c2a]/10 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
+                    <div className="mb-3.5 flex flex-wrap items-center gap-2.5">
+                      <h2 className="font-serif text-[19px] font-semibold text-[#252c2a]">
+                        Cancelled Appointments
+                      </h2>
+                      <span className="rounded-full bg-[#f2e0d3] px-2.5 py-0.5 font-mono text-[10px] text-[#ad7558] uppercase">
+                        {cancelledBookings.length} cancelled
+                      </span>
+                    </div>
+                    <div>
+                      {cancelledBookings.map((b, idx) => (
+                        <div
+                          key={b.id}
+                          className={`flex flex-wrap items-start justify-between gap-4 py-4 opacity-80 ${
+                            idx > 0 ? 'border-t border-[#252c2a]/10' : ''
+                          }`}
+                        >
+                          <div className="min-w-[240px] flex-1">
+                            <b className="block font-serif text-[17px] font-semibold text-[#252c2a]">
+                              {b.provider} — {b.service}
+                            </b>
+                            <div className="mt-1 font-mono text-[11.5px] text-[#252c2a]">
+                              {formatFriendlyDate(b.date)} · {b.time} · {b.id}
+                            </div>
+                            <div className="mt-0.5 text-[12.5px] text-[#77796f]">
+                              {b.note || 'Arrive 10 mins early'}
+                            </div>
+                            <div className="mt-2">
+                              <span className="inline-flex rounded-full bg-[#f2e0d3] px-2.5 py-0.5 font-mono text-[10px] text-[#ad7558] uppercase">
+                                {b.status}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleBookAgainWithAva(b)}
+                              className="rounded-[9px] border border-[#405b48]/25 bg-[#dfe8dc] px-3 py-1.5 text-xs font-semibold text-[#324a39] hover:bg-[#d2e0ce]"
+                            >
+                              Book Again with Ava
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </article>
+                );
+              })()}
 
               {handoffTickets.length > 0 && (
                 <article className="mt-5 rounded-[14px] border border-[#ad7558]/25 bg-[#fffdf8] p-5 shadow-[0_3px_12px_rgba(65,50,32,0.045)]">
