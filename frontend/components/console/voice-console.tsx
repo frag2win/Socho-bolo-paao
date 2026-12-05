@@ -23,6 +23,7 @@ import {
   useAgent,
   useDataChannel,
   useEnsureRoom,
+  useLocalParticipant,
   useMediaDeviceSelect,
   useMultibandTrackVolume,
   useSession,
@@ -152,67 +153,114 @@ function AgentErrorWatcher() {
   return null;
 }
 
-function SignatureWaveform() {
+const TICK_COUNT = 56;
+
+function SignatureWaveform({ micEnabled }: { micEnabled: boolean }) {
   const { isConnected } = useSessionContext();
   const agent = useAgent();
-  const bands = useMultibandTrackVolume(agent.microphoneTrack, {
+  const { localParticipant, microphoneTrack } = useLocalParticipant();
+  const localMicRef = useMemo(
+    () =>
+      microphoneTrack
+        ? {
+            participant: localParticipant,
+            publication: microphoneTrack,
+            source: Track.Source.Microphone,
+          }
+        : undefined,
+    [localParticipant, microphoneTrack]
+  );
+  const agentBands = useMultibandTrackVolume(agent.microphoneTrack, {
     bands: 28,
     loPass: 100,
     hiPass: 600,
   });
-  const [idleHeights, setIdleHeights] = useState<number[]>(() => Array(28).fill(22));
+  const localBands = useMultibandTrackVolume(localMicRef, {
+    bands: 28,
+    loPass: 100,
+    hiPass: 600,
+  });
+
+  const [tickHeights, setTickHeights] = useState<number[]>(() => Array(TICK_COUNT).fill(4));
+  const [activeTone, setActiveTone] = useState<'silent' | 'user' | 'ava'>('silent');
+  const agentBandsRef = useRef<number[]>([]);
+  const localBandsRef = useRef<number[]>([]);
+  agentBandsRef.current = agentBands;
+  localBandsRef.current = localBands;
 
   useEffect(() => {
-    if (isConnected && agent.isConnected && agent.state === 'speaking') return;
     let raf = 0;
-    const tick = (ts: number) => {
-      const t = ts * 0.0046;
-      const next = Array.from({ length: 28 }, (_, i) => {
-        const centerDist = Math.abs((i - 13.5) / 13.5);
-        const envelope = 1 - centerDist * 0.28;
-        if (!isConnected) {
-          return (20 + Math.sin(t * 0.58 + i * 0.34) * 8) * envelope;
-        }
-        if (!agent.isConnected) {
-          const sweep = Math.max(0, Math.sin(t * 2.1 - i * 0.42));
-          return (26 + sweep * 44) * envelope;
-        }
-        if (agent.state === 'thinking') {
-          const pulse = Math.abs(Math.sin(t * 1.45 + i * 0.36));
-          return (20 + pulse * 26) * envelope;
-        }
-        return (20 + Math.sin(t * 0.9 + i * 0.34) * 10) * envelope;
-      });
-      setIdleHeights(next);
+    let smoothed = 0;
+
+    const tick = (nowMs: number) => {
+      const aBands = agentBandsRef.current;
+      const lBands = localBandsRef.current;
+      const aAvg = aBands.length ? aBands.reduce((acc, v) => acc + v, 0) / aBands.length : 0;
+      const lAvg = lBands.length ? lBands.reduce((acc, v) => acc + v, 0) / lBands.length : 0;
+
+      const avaSpeaking =
+        isConnected && agent.isConnected && (agent.state === 'speaking' || aAvg > 0.035);
+      const userSpeaking = isConnected && micEnabled && !avaSpeaking && lAvg > 0.04;
+
+      let targetEnergy = 0;
+      if (avaSpeaking) {
+        targetEnergy = Math.min(1, Math.max(0.32, aAvg * 2.4));
+      } else if (userSpeaking) {
+        targetEnergy = Math.min(1, (lAvg - 0.04) * 3.0);
+      }
+
+      smoothed += (targetEnergy - smoothed) * 0.32;
+
+      if (smoothed <= 0.015) {
+        setActiveTone('silent');
+        setTickHeights((prev) => (prev.every((h) => h === 4) ? prev : Array(TICK_COUNT).fill(4)));
+      } else {
+        setActiveTone(avaSpeaking ? 'ava' : 'user');
+        const t = nowMs * 0.008;
+        const sourceBands = avaSpeaking ? aBands : lBands;
+        const next = Array.from({ length: TICK_COUNT }, (_, i) => {
+          const u = i / (TICK_COUNT - 1);
+          const envelope = Math.sin(Math.PI * u);
+          const bandIdx = Math.min(
+            Math.max(0, sourceBands.length - 1),
+            Math.floor(u * sourceBands.length)
+          );
+          const bandBoost = sourceBands.length ? (sourceBands[bandIdx] ?? 0) * 0.9 : 0;
+          const lobe1 = Math.abs(Math.sin(u * Math.PI * 3.0 - t * 1.1));
+          const lobe2 = Math.abs(Math.cos(u * Math.PI * 7.0 + t * 1.7)) * 0.65;
+          const lobe3 = Math.abs(Math.sin(u * Math.PI * 13.0 - t * 2.3)) * 0.35;
+          const shape = Math.min(
+            1,
+            (lobe1 * 0.55 + lobe2 * 0.3 + lobe3 * 0.15 + bandBoost) * (0.35 + 0.65 * envelope)
+          );
+          return Math.round(4 + smoothed * shape * 34);
+        });
+        setTickHeights(next);
+      }
+
       raf = window.requestAnimationFrame(tick);
     };
+
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [isConnected, agent.isConnected, agent.state]);
-
-  const isSpeaking = isConnected && agent.isConnected && agent.state === 'speaking';
+  }, [isConnected, agent.isConnected, agent.state, micEnabled]);
 
   return (
     <div
-      className="flex h-[122px] items-center justify-between gap-1.5 overflow-hidden rounded-xl border border-[#252c2a]/10 bg-[#f5efe5] px-5 py-4"
-      aria-label="Voice speaking visualizer"
+      className="flex h-[46px] w-full max-w-[640px] items-center justify-between gap-[3px] overflow-hidden px-2"
+      aria-label="Live voice activity indicator"
     >
-      {Array.from({ length: 28 }, (_, i) => {
-        const level = bands[i] ?? 0;
-        const height = isSpeaking
-          ? Math.min(96, Math.max(20, Math.round(level * 150)))
-          : Math.round(idleHeights[i] ?? 22);
-        return (
-          <div
-            key={i}
-            style={{
-              height: `${height}%`,
-              opacity: isSpeaking ? 1 : isConnected ? 0.85 : 0.66,
-            }}
-            className="max-w-[18px] min-w-[5px] flex-1 rounded-full bg-[#c59557] transition-[height] duration-75"
-          />
-        );
-      })}
+      {tickHeights.map((height, i) => (
+        <span
+          key={i}
+          style={{
+            height: `${height}px`,
+            opacity: activeTone === 'silent' ? 0.38 : 0.92,
+            backgroundColor: activeTone === 'ava' ? '#405b48' : '#252c2a',
+          }}
+          className="w-[2px] shrink-0 rounded-full transition-[height,opacity,background-color] duration-75 ease-out"
+        />
+      ))}
     </div>
   );
 }
@@ -225,6 +273,10 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
   const [activeView, setActiveView] = useState<ActiveView>(initialView);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [starting, setStarting] = useState(false);
+  const [emailInputOpen, setEmailInputOpen] = useState(false);
+  const [typedName, setTypedName] = useState('');
+  const [typedEmail, setTypedEmail] = useState('');
+  const [sendingEmail, setSendingEmail] = useState(false);
   const [contextBanner, setContextBanner] = useState<{
     eyebrow: string;
     title: string;
@@ -448,20 +500,6 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
     }
     return groups;
   }, [messages]);
-
-  const latestCallerMsg = useMemo(() => {
-    for (let i = groupedCaptions.length - 1; i >= 0; i--) {
-      if (groupedCaptions[i].isCaller) return groupedCaptions[i].text;
-    }
-    return '';
-  }, [groupedCaptions]);
-
-  const latestAgentMsg = useMemo(() => {
-    for (let i = groupedCaptions.length - 1; i >= 0; i--) {
-      if (!groupedCaptions[i].isCaller) return groupedCaptions[i].text;
-    }
-    return '';
-  }, [groupedCaptions]);
 
   // Status pill calculation
   let statusText = starting ? 'Connecting...' : 'Ready';
@@ -841,114 +879,70 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
         </header>
 
         <main className="mx-auto w-full max-w-[1180px] px-4 pt-8 pb-16 sm:px-8">
-          {/* VIEW 1: LIVE VOICE CALL */}
-          {activeView === 'live-voice' && (
-            <div className="mx-auto flex min-h-[calc(100vh-11rem)] max-w-[680px] flex-col items-center justify-center">
-              {contextBanner && (
-                <div className="mb-6 flex w-full items-center justify-between gap-3 rounded-xl border border-[#405b48]/25 bg-[#dfe8dc] px-4 py-3">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <Calendar className="h-4 w-4 shrink-0 text-[#405b48]" />
-                    <div className="min-w-0">
-                      <small className="block font-mono text-[9.5px] tracking-[0.1em] text-[#405b48] uppercase">
-                        {contextBanner.eyebrow}
-                      </small>
-                      <strong className="block truncate text-[13.5px] text-[#252c2a]">
-                        {contextBanner.title}
-                      </strong>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setContextBanner(null)}
-                    className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-2.5 py-1 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
-                  >
-                    Dismiss
-                  </button>
-                </div>
-              )}
+          {/* VIEW 1: LIVE VOICE CALL — MIC GOES UP, ANIMATION BELOW MIC, CAPTIONS BELOW THAT */}
+          {activeView === 'live-voice' &&
+            (() => {
+              const isActiveSession = isConnected || starting;
+              const micHintText = !isActiveSession
+                ? 'Click mic to speak'
+                : starting || !agent.isConnected
+                  ? 'Connecting...'
+                  : agent.state === 'speaking'
+                    ? 'Ava is speaking · Click mic to stop'
+                    : !micToggle.enabled
+                      ? 'Mic muted · Click mic to stop'
+                      : 'Listening · Click mic to stop';
 
-              <article className="w-full rounded-[18px] border border-[#252c2a]/10 bg-[#fffdf8] p-6 shadow-[0_6px_24px_rgba(65,50,32,0.06)] sm:p-8">
-                <div className="mb-5 flex items-center justify-between gap-3">
-                  <div className="inline-flex items-center gap-2 font-mono text-[11px] font-medium tracking-[0.1em] text-[#405b48] uppercase">
-                    <span
-                      className={`h-2.5 w-2.5 rounded-full ${
-                        statusMode === 'listening'
-                          ? 'bg-[#405b48]'
-                          : statusMode === 'connecting'
-                            ? 'animate-pulse-dot bg-[#c59557]'
-                            : statusMode === 'thinking'
-                              ? 'animate-pulse-dot bg-[#ad7558]'
-                              : statusMode === 'speaking'
-                                ? 'bg-[#c59557] shadow-[0_0_0_4px_rgba(197,149,87,0.24)]'
-                                : 'bg-[#a4a69d]'
-                      }`}
-                    />
-                    <span>{statusText}</span>
-                  </div>
-
-                  {isConnected && (
-                    <button
-                      type="button"
-                      onClick={handleToggleCall}
-                      className="rounded-[9px] bg-[#9f493c] px-3.5 py-1.5 text-xs font-semibold text-[#fffdf8] transition-colors hover:bg-[#873c31]"
-                    >
-                      End Call
-                    </button>
-                  )}
-                </div>
-
+              return (
                 <div
-                  role={!isConnected ? 'button' : undefined}
-                  tabIndex={!isConnected ? 0 : undefined}
                   onClick={() => {
-                    if (!isConnected && !starting) {
+                    if (!isActiveSession) {
                       void startVoiceCall();
                     }
                   }}
-                  onKeyDown={(e) => {
-                    if (!isConnected && !starting && (e.key === 'Enter' || e.key === ' ')) {
-                      e.preventDefault();
-                      void startVoiceCall();
-                    }
-                  }}
-                  className={!isConnected && !starting ? 'cursor-pointer' : undefined}
+                  className={`mx-auto flex min-h-[calc(100vh-150px)] w-full max-w-[780px] flex-col items-center transition-[padding] duration-300 ease-out ${
+                    isActiveSession
+                      ? 'cursor-default justify-start pt-[clamp(20px,4.5vh,44px)]'
+                      : 'cursor-pointer justify-center pt-0'
+                  }`}
                 >
-                  <SignatureWaveform />
-                </div>
-
-                {(latestCallerMsg || latestAgentMsg) && (
-                  <div className="mt-5 grid gap-2.5">
-                    {latestCallerMsg && (
-                      <div className="rounded-[11px] border border-[#252c2a]/10 bg-[#f5f0e7] px-4 py-3">
-                        <div className="mb-1 font-mono text-[10px] tracking-[0.08em] text-[#77796f]">
-                          YOU
-                        </div>
-                        <div className="text-[13.5px] leading-relaxed text-[#252c2a]">
-                          {latestCallerMsg}
-                        </div>
-                      </div>
-                    )}
-                    {latestAgentMsg && (
-                      <div className="rounded-[11px] border border-[#405b48]/20 bg-[#f4f7f2] px-4 py-3">
-                        <div className="mb-1 font-mono text-[10px] tracking-[0.08em] text-[#405b48]">
-                          VOICE ASSISTANT
-                        </div>
-                        <div className="text-[13.5px] leading-relaxed text-[#252c2a]">
-                          {latestAgentMsg}
+                  {contextBanner && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mb-6 flex w-full max-w-[640px] items-center justify-between gap-3 rounded-xl border border-[#405b48]/25 bg-[#dfe8dc] px-4 py-3"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Calendar className="h-4 w-4 shrink-0 text-[#405b48]" />
+                        <div className="min-w-0">
+                          <small className="block font-mono text-[9.5px] tracking-[0.1em] text-[#405b48] uppercase">
+                            {contextBanner.eyebrow}
+                          </small>
+                          <strong className="block truncate text-[13.5px] text-[#252c2a]">
+                            {contextBanner.title}
+                          </strong>
                         </div>
                       </div>
-                    )}
-                  </div>
-                )}
+                      <button
+                        type="button"
+                        onClick={() => setContextBanner(null)}
+                        className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffdf8] px-2.5 py-1 text-xs font-medium text-[#252c2a] hover:bg-[#f5f0e7]"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  )}
 
-                {isConnected &&
-                  (inlineCards.slotsOffered ||
+                  {/* 1. BIG MIC (Starts centered; glides UP and scales smoothly when active) */}
+                  {(inlineCards.slotsOffered ||
                     inlineCards.latestBooking ||
                     inlineCards.callbackRequested ||
                     handoffInfo.count > 0) && (
-                    <div className="mt-4 grid gap-2.5">
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mb-5 grid w-full max-w-[640px] gap-2.5"
+                    >
                       {inlineCards.slotsOffered && (
-                        <div className="rounded-xl border border-[#405b48]/20 bg-[#f4f7f2] px-4 py-3 text-left">
+                        <div className="rounded-xl border border-[#405b48]/20 bg-[#fffdf8] px-4 py-3 text-left">
                           <div className="font-mono text-[10px] tracking-[0.1em] text-[#405b48] uppercase">
                             Open Slots · {inlineCards.slotsOffered.date}
                           </div>
@@ -990,60 +984,184 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                       )}
                     </div>
                   )}
-
-                {/* Minimal Call Controls */}
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5 border-t border-[#252c2a]/10 pt-4">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-col items-center gap-3.5 transition-transform duration-300 ease-out">
                     <button
                       type="button"
-                      onClick={() => micToggle.toggle()}
-                      disabled={!isConnected || micToggle.pending}
-                      className={`inline-flex items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
-                        !micToggle.enabled
-                          ? 'border-[#ad7558]/35 bg-[#f2e0d3] text-[#844c33]'
-                          : 'border-[#252c2a]/10 bg-[#fffdf8] text-[#252c2a] hover:bg-[#f5f0e7]'
+                      disabled={starting}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleToggleCall();
+                      }}
+                      aria-label="Click microphone to start or stop speaking"
+                      className={`grid place-items-center rounded-full transition-all duration-300 ease-out disabled:opacity-75 ${
+                        isActiveSession
+                          ? 'h-[78px] w-[78px] border border-[#405b48] bg-[#405b48] text-[#fffdf8] shadow-[0_10px_26px_rgba(64,91,72,0.22)] hover:bg-[#324a39]'
+                          : 'h-[124px] w-[124px] border border-[#405b48]/25 bg-[#dfe8dc] text-[#405b48] shadow-[0_16px_40px_rgba(67,52,35,0.11)] hover:scale-[1.035] hover:bg-[#d3e0cf]'
                       }`}
                     >
-                      {micToggle.enabled ? (
-                        <Mic className="h-3.5 w-3.5" />
-                      ) : (
-                        <MicOff className="h-3.5 w-3.5" />
-                      )}
-                      <span>{micToggle.enabled ? 'Mute' : 'Unmute'}</span>
+                      <Mic
+                        className={isActiveSession ? 'h-[30px] w-[30px]' : 'h-[46px] w-[46px]'}
+                      />
                     </button>
-
-                    {audioDevices.length > 0 && (
-                      <select
-                        aria-label="Microphone device"
-                        value={activeDeviceId}
-                        onChange={(e) => setActiveMediaDevice(e.target.value)}
-                        className="max-w-[200px] truncate rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-2.5 py-1.5 text-xs text-[#252c2a] focus:border-[#889e86] focus:outline-none"
-                      >
-                        {audioDevices.map((d) => (
-                          <option key={d.deviceId} value={d.deviceId}>
-                            {d.label || `Mic ${d.deviceId.slice(0, 6)}`}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    <StartAudioFallback />
+                    <span className="font-mono text-[11px] tracking-[0.12em] text-[#77796f] uppercase">
+                      {micHintText}
+                    </span>
                   </div>
 
-                  {!isConnected && !starting && (
-                    <button
-                      type="button"
-                      onClick={() => void startVoiceCall()}
-                      className="inline-flex items-center gap-1.5 rounded-[9px] bg-[#405b48] px-3.5 py-1.5 text-xs font-semibold text-[#fffdf8] transition-colors hover:bg-[#324a39]"
+                  {/* 2. ANIMATION BELOW MIC + 3. UNBOXED LIVE CAPTIONS BELOW ANIMATION */}
+                  {isActiveSession && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-6 flex w-full flex-col items-center"
                     >
-                      <Mic className="h-3.5 w-3.5" />
-                      <span>Start Call</span>
-                    </button>
+                      <SignatureWaveform micEnabled={micToggle.enabled} />
+
+                      <div className="mt-3.5 flex flex-wrap items-center justify-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => micToggle.toggle()}
+                          disabled={!isConnected || micToggle.pending}
+                          className={`inline-flex items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50 ${
+                            !micToggle.enabled
+                              ? 'border-[#ad7558]/35 bg-[#f2e0d3] text-[#844c33]'
+                              : 'border-[#252c2a]/10 bg-[#fffdf8] text-[#252c2a] hover:bg-[#f5f0e7]'
+                          }`}
+                        >
+                          {micToggle.enabled ? (
+                            <Mic className="h-3.5 w-3.5" />
+                          ) : (
+                            <MicOff className="h-3.5 w-3.5" />
+                          )}
+                          <span>{micToggle.enabled ? 'Mute Mic' : 'Unmute Mic'}</span>
+                        </button>
+
+                        {audioDevices.length > 0 && (
+                          <select
+                            aria-label="Select Microphone"
+                            value={activeDeviceId}
+                            onChange={(e) => setActiveMediaDevice(e.target.value)}
+                            className="max-w-[200px] truncate rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-2.5 py-1.5 text-xs text-[#252c2a] focus:border-[#889e86] focus:outline-none"
+                          >
+                            {audioDevices.map((d) => (
+                              <option key={d.deviceId} value={d.deviceId}>
+                                {d.label || `Mic ${d.deviceId.slice(0, 6)}`}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+
+                        <StartAudioFallback />
+
+                        {isConnected && (
+                          <button
+                            type="button"
+                            onClick={() => setEmailInputOpen((v) => !v)}
+                            className={`inline-flex items-center gap-1.5 rounded-[9px] border px-3 py-1.5 text-xs font-medium transition-colors ${
+                              emailInputOpen
+                                ? 'border-[#405b48]/35 bg-[#dfe8dc] text-[#2c4735]'
+                                : 'border-[#252c2a]/10 bg-[#fffdf8] text-[#252c2a] hover:bg-[#f5f0e7]'
+                            }`}
+                          >
+                            <span>Type Name / Email</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {isConnected &&
+                        (emailInputOpen ||
+                          groupedCaptions.some(
+                            (c) =>
+                              !c.isCaller &&
+                              /\b(email|calendar invite|type it|gmail)\b/i.test(c.text)
+                          )) && (
+                          <form
+                            onSubmit={async (e) => {
+                              e.preventDefault();
+                              const nameVal = typedName.trim();
+                              const emailVal = typedEmail.trim();
+                              if ((!nameVal && !emailVal) || sendingEmail) return;
+                              const parts: string[] = [];
+                              if (nameVal) parts.push(`My name is ${nameVal}`);
+                              if (emailVal) parts.push(`my email is ${emailVal}`);
+                              const payload =
+                                parts.length === 2
+                                  ? `${parts[0]} and ${parts[1]}.`
+                                  : `${parts[0].charAt(0).toUpperCase()}${parts[0].slice(1)}.`;
+                              setSendingEmail(true);
+                              try {
+                                await send(payload);
+                                setTypedName('');
+                                setTypedEmail('');
+                                setEmailInputOpen(false);
+                                toast(`Sent to Ava: ${payload}`);
+                              } catch {
+                                toast.error('Could not send details to Ava.');
+                              } finally {
+                                setSendingEmail(false);
+                              }
+                            }}
+                            className="mt-3 flex w-full max-w-[540px] flex-wrap items-center gap-2 rounded-xl border border-[#252c2a]/12 bg-[#fffdf8] px-3 py-2 shadow-[0_2px_10px_rgba(65,50,32,0.05)]"
+                          >
+                            <input
+                              type="text"
+                              value={typedName}
+                              onChange={(e) => setTypedName(e.target.value)}
+                              placeholder="Name (optional)"
+                              className="w-[140px] min-w-0 bg-transparent text-xs text-[#252c2a] placeholder:text-[#77796f] focus:outline-none sm:border-r sm:border-[#252c2a]/10 sm:pr-2"
+                            />
+                            <input
+                              type="email"
+                              value={typedEmail}
+                              onChange={(e) => setTypedEmail(e.target.value)}
+                              placeholder="Email (e.g. name@gmail.com)"
+                              className="min-w-[180px] flex-1 bg-transparent text-xs text-[#252c2a] placeholder:text-[#77796f] focus:outline-none"
+                            />
+                            <button
+                              type="submit"
+                              disabled={(!typedName.trim() && !typedEmail.trim()) || sendingEmail}
+                              className="shrink-0 rounded-[8px] bg-[#405b48] px-3 py-1.5 text-xs font-semibold text-[#fffdf8] transition-colors hover:bg-[#324a39] disabled:opacity-45"
+                            >
+                              {sendingEmail ? 'Sending...' : 'Send'}
+                            </button>
+                          </form>
+                        )}
+
+                      {/* Unboxed Live Captions Directly Below the Animation */}
+                      <div
+                        aria-live="polite"
+                        className={`mt-[26px] flex w-full max-w-[640px] flex-col gap-3.5 ${
+                          groupedCaptions.length > 0
+                            ? 'border-t border-[#252c2a]/10 pt-[18px]'
+                            : 'pt-0'
+                        }`}
+                      >
+                        {groupedCaptions.map((item) => (
+                          <div key={item.id} className="flex flex-col gap-0.5">
+                            <span
+                              className={`font-mono text-[10px] tracking-[0.1em] uppercase ${
+                                item.isCaller ? 'text-[#77796f]' : 'text-[#405b48]'
+                              }`}
+                            >
+                              {item.isCaller ? 'YOU' : 'AVA'}
+                            </span>
+                            <div
+                              className={
+                                item.isCaller
+                                  ? 'text-[16px] leading-[1.55] text-[#252c2a]'
+                                  : 'font-serif text-[18px] leading-[1.48] text-[#252c2a]'
+                              }
+                            >
+                              {item.text}
+                            </div>
+                          </div>
+                        ))}
+                        <div ref={transcriptEndRef} />
+                      </div>
+                    </div>
                   )}
                 </div>
-              </article>
-            </div>
-          )}
+              );
+            })()}
 
           {/* VIEW 2: LIVE CONVERSATION (DEDICATED RAG CHAT PAGE) */}
           {activeView === 'chat' && (

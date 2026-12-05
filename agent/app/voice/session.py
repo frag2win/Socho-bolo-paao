@@ -75,6 +75,7 @@ def _get_or_init_runtime() -> _RuntimeState:
 
 async def _rtc_session_entrypoint(ctx: agents.JobContext) -> None:
     """Top-level picklable RTC session entrypoint for LiveKit worker processes."""
+    await ctx.connect()
     rt = _get_or_init_runtime()
     settings = rt.settings
     orchestrator = rt.orchestrator
@@ -92,7 +93,19 @@ async def _rtc_session_entrypoint(ctx: agents.JobContext) -> None:
         stt=inference.STT(
             model=settings.voice.stt_model,
             language=settings.voice.stt_language,
-            extra_kwargs={"endpointing": settings.voice.stt_endpointing_ms},
+            extra_kwargs={
+                "endpointing": settings.voice.stt_endpointing_ms,
+                "smart_format": True,
+                "keyterm": [
+                    "Shubham",
+                    "gmail.com",
+                    "yahoo.com",
+                    "outlook.com",
+                    "hotmail.com",
+                    "icloud.com",
+                    "proton.me",
+                ],
+            },
         ),
         llm=inference.LLM(model=settings.voice.llm_model),
         tts=inference.TTS(**tts_kwargs),
@@ -103,6 +116,12 @@ async def _rtc_session_entrypoint(ctx: agents.JobContext) -> None:
                 "mode": "dynamic",
                 "min_delay": settings.voice.min_endpointing_delay,
                 "max_delay": settings.voice.max_endpointing_delay,
+            },
+            interruption={
+                "min_duration": 0.6,
+                "min_words": 2,
+                "false_interruption_timeout": 1.5,
+                "resume_false_interruption": True,
             },
         ),
     )
@@ -205,6 +224,17 @@ def log_session_usage(cost_logger: CostLogger, settings: Settings) -> None:
         cost_logger.log_usage(provider=provider, model=model)
 
 
+def _prewarm_process(proc: agents.JobProcess) -> None:
+    """Pre-load runtime services, SSL contexts, and heavy imports before a call arrives."""
+    import ssl
+
+    import openai.resources.chat  # noqa: F401
+    from livekit.agents.llm import async_toolset  # noqa: F401
+
+    ssl.create_default_context()
+    proc.userdata["runtime"] = _get_or_init_runtime()
+
+
 def create_agent_server(
     settings: Settings,
     services: ServiceContainer,
@@ -214,6 +244,6 @@ def create_agent_server(
     """Create and configure the LiveKit AgentServer with injected services."""
     global _runtime
     _runtime = _build_runtime(settings, services, conversation_store=conversation_store)
-    server = AgentServer()
+    server = AgentServer(setup_fnc=_prewarm_process, num_idle_processes=1)
     server.rtc_session(_rtc_session_entrypoint, agent_name=settings.livekit.agent_name)
     return server

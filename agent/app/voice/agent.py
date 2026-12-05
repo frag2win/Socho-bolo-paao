@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from datetime import datetime
 from typing import Any
@@ -37,7 +38,7 @@ How to handle a booking:
    "Next <weekday>" is ambiguous, so always say the full date you assumed, for example "that's Tuesday, November third".
 3. Call check_availability as soon as you know the day and time, before asking anything else. If the time is taken, offer the alternatives it returns.
 4. Ask if they'd like a calendar invite by email. This is optional.
-   If they give one, read it back once in plain letters without phonetic words, for example "r e d d y at gmail dot com".
+   Callers often say "at the rate" or "at the rate of" for "@" and "dot" for ".", or spell letters with spaces (e.g. "y a s h at the rate gmail dot com" means "yash@gmail.com"). Always convert spoken email words into standard email format (user@domain.com) before passing it to tools, and read it back once clearly in plain letters (e.g. "y a s h at gmail dot com") to confirm. If the email sounds unclear or gets misheard, let the caller know they can spell it out or type it in the email box on screen.
 5. Once you have everything, confirm ONCE in a single sentence: name, purpose, day, date, and time, plus the email if given.
    Only call book_appointment after the caller says yes. Don't ask for confirmation again after that.
 6. After booking, confirm it's done and ask if there's anything else.
@@ -77,6 +78,8 @@ def extract_transcript(session: AgentSession) -> str:
 
 async def summarize_call(llm_v: llm.LLM, transcript: str) -> str:
     """Summarize a call transcript using the configured LLM."""
+    if "Caller:" not in transcript:
+        return "Request: None (caller disconnected before speaking)\nOutcome: Incomplete"
     ctx = llm.ChatContext()
     ctx.add_message(role="system", content=SUMMARY_PROMPT)
     ctx.add_message(role="user", content=transcript)
@@ -86,6 +89,41 @@ async def summarize_call(llm_v: llm.LLM, transcript: str) -> str:
             if chunk.delta and chunk.delta.content:
                 text += chunk.delta.content
     return text.strip()
+
+
+_SPOKEN_AT_RE = re.compile(
+    r"\s*(?:\bat\s+the\s+rate\s+of\b|\bat\s+the\s+rate\b|\bat\s+rate\b|\bat\s+sign\b|\bat\b)\s*",
+    re.IGNORECASE,
+)
+
+
+def normalize_spoken_email(raw: str | None) -> str | None:
+    """Normalize spoken email phrases (e.g. 'go at the rate gmail dot com') to standard email format."""
+    if not raw:
+        return None
+    text = raw.strip().strip(".,!?")
+    if not text:
+        return None
+    if "@" not in text:
+        text = _SPOKEN_AT_RE.sub("@", text, count=1)
+    if "@" not in text:
+        return text
+    local, domain = text.split("@", 1)
+    for pattern, repl in (
+        (r"\s*\bunderscore\b\s*", "_"),
+        (r"\s*\b(?:hyphen|dash)\b\s*", "-"),
+        (r"\s*\bdot\b\s*", "."),
+    ):
+        local = re.sub(pattern, repl, local, flags=re.IGNORECASE)
+        domain = re.sub(pattern, repl, domain, flags=re.IGNORECASE)
+    local_clean = re.sub(r"\s+", "", local).lower()
+    domain_clean = re.sub(r"\s+", "", domain).strip(".").lower()
+    if not local_clean or not domain_clean:
+        return raw.strip()
+    candidate = f"{local_clean}@{domain_clean}"
+    if re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", candidate):
+        return candidate
+    return raw.strip()
 
 
 def _spoken_message(result: ToolResult, fallback: str) -> str:
@@ -236,6 +274,7 @@ class Scheduler(Agent):
             provider: Optional provider name configured in the clinic knowledge base.
         """
         state = self._orchestrator.get_state(self._session_id)
+        email = normalize_spoken_email(email)
         if phone and phone.strip():
             state.set_verified_caller(phone.strip())
         elif email and email.strip() and not state.caller_id:
@@ -293,8 +332,11 @@ class Scheduler(Agent):
         Args:
             caller_id: Verified caller phone number or email.
         """
+        cleaned_id = caller_id.strip()
+        if "@" in cleaned_id or _SPOKEN_AT_RE.search(cleaned_id):
+            cleaned_id = normalize_spoken_email(cleaned_id) or cleaned_id
         state = self._orchestrator.get_state(self._session_id)
-        state.set_verified_caller(caller_id)
+        state.set_verified_caller(cleaned_id)
         return f"Caller verified as {state.caller_id}."
 
     @function_tool

@@ -275,7 +275,7 @@ function rankChunks(
 ): Array<RagChunk & { score: number }> {
   const qTokens = tokenize(query);
   if (!qTokens.length || !chunks.length) return [];
-  const wantsRecent = /\b(last|latest|recent|previous|earlier)\b/i.test(query);
+  const wantsRecent = /\b(last|latest|recent|previous|earlier|current|this)\b/i.test(query);
 
   const docCounters = chunks.map((c) => {
     if (c.tokenCounts) return c.tokenCounts;
@@ -362,24 +362,54 @@ export async function POST(req: Request) {
     const chunks: RagChunk[] = [];
 
     if (Array.isArray(body.liveTranscript) && body.liveTranscript.length > 0) {
-      const liveText = body.liveTranscript.map((m) => `${m.role}: ${m.text}`).join('\n');
-      chunks.push({
-        kind: 'call',
-        label: 'Current Voice Call',
-        text: `current live voice call transcript\n${liveText}`,
-        excerpt: liveText.slice(-320),
-      });
+      const grouped: Array<{ role: string; text: string }> = [];
+      for (const m of body.liveTranscript) {
+        const text = (m.text || '').trim();
+        if (!text) continue;
+        const role = (m.role || 'Speaker').trim();
+        const last = grouped[grouped.length - 1];
+        if (last && last.role === role) {
+          last.text = `${last.text} ${text}`;
+        } else {
+          grouped.push({ role, text });
+        }
+      }
+
+      if (grouped.length > 0) {
+        const hasCallerTurn = grouped.some((m) => m.role.toLowerCase() === 'caller');
+        const liveLines = grouped.map((m) => `${m.role}: ${m.text}`);
+        const liveText = liveLines.join('\n');
+        const excerpt = liveLines.slice(-8).join('\n').slice(0, 900);
+        chunks.push({
+          kind: 'call',
+          label: 'Current Voice Call',
+          text: `${hasCallerTurn ? 'current last latest recent discuss ' : 'current '}live voice call transcript\n${liveText}`,
+          excerpt,
+          recencyWeight: hasCallerTurn ? 1.35 : 0.05,
+        });
+      }
     }
 
-    conversations.forEach((c, idx) => {
+    let realCallRank = 0;
+    for (const c of conversations) {
+      const hasCallerTurn = /\bCaller:/i.test(c.transcript || '');
+      const hasRefusalSummary = /^please provide/i.test((c.summary || '').trim());
+      const cleanExcerpt =
+        !hasRefusalSummary && c.summary?.trim()
+          ? c.summary.trim()
+          : (c.transcript || '').trim().slice(0, 320);
+
+      const recencyWeight = hasCallerTurn ? Math.max(0, 1 - realCallRank * 0.15) : 0.05;
+      if (hasCallerTurn) realCallRank += 1;
+
       chunks.push({
         kind: 'call',
         label: formatCallLabel(c.started_at),
-        text: `voice call summary transcript ${c.summary}\n${c.transcript}`,
-        excerpt: c.summary || c.transcript.slice(0, 260),
-        recencyWeight: Math.max(0, 1 - idx * 0.15),
+        text: `voice call summary transcript ${hasRefusalSummary ? '' : c.summary}\n${c.transcript}`,
+        excerpt: cleanExcerpt,
+        recencyWeight,
       });
-    });
+    }
 
     for (const b of bookings) {
       const text = `Upcoming scheduled appointment booking ${b.booking_id || ''} for ${b.caller_name}: ${b.purpose} on ${b.start_at} (${b.status || 'confirmed'}).`;
@@ -393,7 +423,11 @@ export async function POST(req: Request) {
 
     chunks.push(...loadKbChunks());
 
-    const matches = rankChunks(query, chunks, 3);
+    const wantsSingleRecentCall =
+      /\b(last|latest|current|this|recent)\b/i.test(query) &&
+      /\b(call|voice|discuss|talk|transcript)\b/i.test(query);
+    const ranked = rankChunks(query, chunks, 3);
+    const matches = wantsSingleRecentCall && ranked[0]?.kind === 'call' ? [ranked[0]] : ranked;
 
     if (matches.length === 0) {
       return NextResponse.json({
