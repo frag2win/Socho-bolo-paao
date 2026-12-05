@@ -148,7 +148,9 @@ class Scheduler(Agent):
         now = datetime.now(cfg.tz)
         sat_hours = ""
         if cfg.saturday_open_hour is not None and cfg.saturday_close_hour is not None:
-            sat_open = now.replace(hour=cfg.saturday_open_hour, minute=0).strftime("%I %p").lstrip("0")
+            sat_open = (
+                now.replace(hour=cfg.saturday_open_hour, minute=0).strftime("%I %p").lstrip("0")
+            )
             sat_close = (
                 now.replace(hour=cfg.saturday_close_hour, minute=0).strftime("%I %p").lstrip("0")
             )
