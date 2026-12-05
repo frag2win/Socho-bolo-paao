@@ -1,5 +1,7 @@
 # Socho Bolo Pao — AI Voice Agent for Appointment Scheduling
 
+**Deployed Link:** https://bracelets-amendments-mandatory-rob.trycloudflare.com/app
+
 A real-time bilingual (English & Hindi) voice agent that books, reschedules, and cancels appointments in SQLite + Google Calendar, answers grounded business questions via RAG/MCP, and escalates to human staff via SQLite handoff tickets.
 
 Built on [LiveKit Agents](https://docs.livekit.io/agents) for real-time audio and a modular monolith Python backend.
