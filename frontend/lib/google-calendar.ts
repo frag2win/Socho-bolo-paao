@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { getClinicTimezone } from '@/lib/kb';
 
 interface OAuthTokenPayload {
   token?: string;
@@ -101,7 +102,7 @@ export async function createGoogleCalendarEvent(input: {
   const token = await getGoogleAccessToken();
   if (!token) return null;
   const calendarId = encodeURIComponent(process.env.CALENDAR_ID || 'primary');
-  const tz = process.env.TIMEZONE || 'Asia/Kolkata';
+  const tz = getClinicTimezone();
 
   try {
     const res = await fetch(
@@ -136,7 +137,7 @@ export async function patchGoogleCalendarEvent(
   const token = await getGoogleAccessToken();
   if (!token) return false;
   const calendarId = encodeURIComponent(process.env.CALENDAR_ID || 'primary');
-  const tz = process.env.TIMEZONE || 'Asia/Kolkata';
+  const tz = getClinicTimezone();
 
   try {
     const res = await fetch(

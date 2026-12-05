@@ -16,6 +16,7 @@ from app.contracts.scheduling import (
     ListBookingsRequest,
     RescheduleAppointmentRequest,
 )
+from app.core.config import get_default_provider
 from app.core.errors import ErrorCode
 from app.core.exceptions import AppError
 from app.core.logging import get_logger
@@ -350,7 +351,7 @@ class DefaultSchedulingService:
                     event_id=event_id,
                     caller_id=ctx.caller_id,
                     caller_name=request.name,
-                    provider=request.provider or "Dr. Anil Sharma",
+                    provider=request.provider or get_default_provider(),
                     purpose=request.purpose,
                     start_at=start,
                     end_at=start + duration,
@@ -409,6 +410,15 @@ class DefaultSchedulingService:
             {"bookings": bookings, "count": len(bookings), "message": message}
         )
 
+    def _caller_matches_booking(current: dict[str, Any], caller_id: str | None) -> bool:
+        norm_ctx = normalize_caller_id(caller_id or "")
+        if not norm_ctx:
+            return False
+        if normalize_caller_id(current.get("caller_id") or "") == norm_ctx:
+            return True
+        attendee_email = str(current.get("attendee_email") or "").strip()
+        return bool(attendee_email and normalize_caller_id(attendee_email) == norm_ctx)
+
     def reschedule_appointment(
         self,
         ctx: RequestContext,
@@ -434,9 +444,7 @@ class DefaultSchedulingService:
                 ErrorCode.RESOURCE_NOT_FOUND,
                 f"Booking '{request.booking_id}' was not found.",
             )
-        if normalize_caller_id(current.get("caller_id") or "") != normalize_caller_id(
-            ctx.caller_id or ""
-        ):
+        if not DefaultSchedulingService._caller_matches_booking(current, ctx.caller_id):
             return ToolResult.failure(
                 ErrorCode.AUTHORIZATION_DENIED,
                 "You are not authorized to modify this booking.",
@@ -524,9 +532,7 @@ class DefaultSchedulingService:
                 ErrorCode.RESOURCE_NOT_FOUND,
                 f"Booking '{request.booking_id}' was not found.",
             )
-        if normalize_caller_id(current.get("caller_id") or "") != normalize_caller_id(
-            ctx.caller_id or ""
-        ):
+        if not DefaultSchedulingService._caller_matches_booking(current, ctx.caller_id):
             return ToolResult.failure(
                 ErrorCode.AUTHORIZATION_DENIED,
                 "You are not authorized to cancel this booking.",

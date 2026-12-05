@@ -8,6 +8,7 @@ export interface BookingItem {
   service: string;
   date: string;
   time: string;
+  durationMinutes?: number;
   status: BookingStatus;
   note?: string;
 }
@@ -65,7 +66,7 @@ export function downloadIcs(booking: BookingItem): void {
   const pad = (n: number) => String(n).padStart(2, '0');
   const startStamp = `${dateClean}T${pad(h)}${pad(m)}00`;
   const endDate = new Date(`${booking.date}T${pad(h)}:${pad(m)}:00`);
-  endDate.setMinutes(endDate.getMinutes() + 30);
+  endDate.setMinutes(endDate.getMinutes() + (booking.durationMinutes ?? 30));
   const endStamp = `${endDate.getFullYear()}${pad(endDate.getMonth() + 1)}${pad(endDate.getDate())}T${pad(endDate.getHours())}${pad(endDate.getMinutes())}00`;
 
   const icsLines = [

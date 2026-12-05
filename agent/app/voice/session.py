@@ -11,7 +11,7 @@ from livekit import agents
 from livekit.agents import AgentServer, AgentSession, TurnHandlingOptions, inference
 
 from app.contracts.context import RequestContext
-from app.core.config import Settings
+from app.core.config import Settings, get_kb_defaults
 from app.core.logging import get_logger, set_correlation_ids
 from app.dependencies.container import ServiceContainer
 from app.infrastructure.database.conversations import SQLiteConversationStore
@@ -84,18 +84,26 @@ async def _rtc_session_entrypoint(ctx: agents.JobContext) -> None:
     session_id = str(uuid.uuid4())
     set_correlation_ids(request_id=session_id, session_id=session_id)
 
+    tts_kwargs: dict[str, str] = {"model": settings.voice.tts_model}
+    if settings.voice.tts_voice:
+        tts_kwargs["voice"] = settings.voice.tts_voice
+
     session = AgentSession(
         stt=inference.STT(
             model=settings.voice.stt_model,
             language=settings.voice.stt_language,
-            extra_kwargs={"endpointing": 2500},
+            extra_kwargs={"endpointing": settings.voice.stt_endpointing_ms},
         ),
         llm=inference.LLM(model=settings.voice.llm_model),
-        tts=inference.TTS(model=settings.voice.tts_model, voice=settings.voice.tts_voice),
+        tts=inference.TTS(**tts_kwargs),
         vad=inference.VAD(),
         turn_handling=TurnHandlingOptions(
             turn_detection=inference.TurnDetector(),
-            endpointing={"mode": "dynamic", "min_delay": 2.5, "max_delay": 6.0},
+            endpointing={
+                "mode": "dynamic",
+                "min_delay": settings.voice.min_endpointing_delay,
+                "max_delay": settings.voice.max_endpointing_delay,
+            },
         ),
     )
     scheduler = Scheduler(
@@ -157,9 +165,10 @@ async def _rtc_session_entrypoint(ctx: agents.JobContext) -> None:
             orchestrator.end_session(session_id)
 
     ctx.add_shutdown_callback(_on_shutdown)
+    clinic_name = str(get_kb_defaults()["business_name"])
     await session.generate_reply(
         instructions=(
-            "Greet the caller warmly, introduce yourself as Ava from Smile Dental Clinic, "
+            f"Greet the caller warmly, introduce yourself as Ava from {clinic_name}, "
             "and ask how you can help them today."
         ),
     )

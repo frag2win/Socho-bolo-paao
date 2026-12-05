@@ -231,6 +231,17 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
   } | null>(null);
 
   const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [kbConfig, setKbConfig] = useState<{
+    defaultProvider: string;
+    defaultService: string;
+    providers: Array<{ id: string; name: string; role: string }>;
+    services: Array<{ id: string; name: string; duration_minutes: number }>;
+  }>({
+    defaultProvider: 'Dr. Anil Sharma',
+    defaultService: 'Dental Checkup',
+    providers: [{ id: 'dr-sharma', name: 'Dr. Anil Sharma', role: 'Lead Dentist' }],
+    services: [{ id: 'dental-checkup', name: 'Dental Checkup', duration_minutes: 30 }],
+  });
   const [calMonth, setCalMonth] = useState(() => {
     const now = new Date();
     return new Date(now.getFullYear(), now.getMonth(), 1);
@@ -272,9 +283,31 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
     requestPermissions: isConnected,
   });
 
-  // Initial load from GET /api/bookings and GET /api/handoffs
+  // Initial load from GET /api/bookings, GET /api/handoffs, and GET /api/kb
   useEffect(() => {
     let active = true;
+    fetch('/api/kb')
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            defaultProvider?: string;
+            defaultService?: string;
+            providers?: Array<{ id: string; name: string; role: string }>;
+            services?: Array<{ id: string; name: string; duration_minutes: number }>;
+          } | null
+        ) => {
+          if (active && data && Array.isArray(data.providers) && Array.isArray(data.services)) {
+            setKbConfig({
+              defaultProvider: data.defaultProvider || data.providers[0]?.name || 'Dr. Anil Sharma',
+              defaultService: data.defaultService || data.services[0]?.name || 'Dental Checkup',
+              providers: data.providers,
+              services: data.services,
+            });
+          }
+        }
+      )
+      .catch(() => {});
     fetch('/api/bookings')
       .then((res) => (res.ok ? res.json() : { bookings: [] }))
       .then((data: { bookings?: BookingItem[] }) => {
@@ -733,7 +766,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
             </p>
           </div>
 
-          <a
+          <Link
             href="/"
             onClick={() => {
               if (isConnected) end();
@@ -742,7 +775,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>Back to Landing</span>
-          </a>
+          </Link>
 
           <div className="flex items-center gap-2.5 border-t border-[#252c2a]/10 px-1.5 pt-3">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#405b48] font-serif text-sm font-semibold text-[#fffdf8]">
@@ -1559,11 +1592,11 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                 const service = String(fd.get('service') || '').trim();
                 const date = String(fd.get('date') || '').trim();
                 const time = String(fd.get('time') || '').trim();
-                const note = String(fd.get('note') || '').trim() || 'Arrive 10 mins early';
+                const note = String(fd.get('note') || '').trim();
                 const res = await fetch('/api/bookings', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ provider, service, date, time }),
+                  body: JSON.stringify({ provider, service, date, time, note }),
                 }).catch(() => null);
                 const data = res ? await res.json().catch(() => null) : null;
                 if (!res || !res.ok || !data?.booking) {
@@ -1578,22 +1611,33 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
             >
               <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
                 Specialist
-                <input
+                <select
                   name="provider"
                   required
-                  defaultValue="Dr. Anil Sharma"
-                  placeholder="Dr. Anil Sharma or Priya Rao"
+                  defaultValue={kbConfig.defaultProvider}
                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
-                />
+                >
+                  {kbConfig.providers.map((p) => (
+                    <option key={p.id} value={p.name}>
+                      {p.name} ({p.role})
+                    </option>
+                  ))}
+                </select>
               </label>
               <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
                 Visit Type
-                <input
+                <select
                   name="service"
                   required
-                  defaultValue="Dental Checkup"
+                  defaultValue={kbConfig.defaultService}
                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
-                />
+                >
+                  {kbConfig.services.map((s) => (
+                    <option key={s.id} value={s.name}>
+                      {s.name} ({s.duration_minutes} min)
+                    </option>
+                  ))}
+                </select>
               </label>
               <label className="grid gap-1 text-xs font-semibold text-[#555c54]">
                 Date
@@ -1610,7 +1654,7 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                 <input
                   name="time"
                   required
-                  defaultValue="4:00 PM"
+                  defaultValue="10:00 AM"
                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
                 />
               </label>
@@ -1618,7 +1662,8 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
                 Visit Note
                 <input
                   name="note"
-                  defaultValue="Arrive 10 mins early"
+                  placeholder="Optional visit note"
+                  defaultValue=""
                   className="rounded-[9px] border border-[#252c2a]/10 bg-[#fffefa] px-3 py-2 text-[13px] font-normal text-[#252c2a]"
                 />
               </label>

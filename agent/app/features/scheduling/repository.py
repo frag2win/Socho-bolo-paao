@@ -6,6 +6,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
+from app.core.config import get_default_provider
 from app.core.exceptions import ResourceConflictError, ResourceNotFoundError
 from app.infrastructure.database.sqlite import Migration, SQLiteDatabase
 
@@ -117,26 +118,27 @@ class SQLiteSchedulingRepository:
         self, caller_id: str, *, status: str | None = None
     ) -> list[dict[str, Any]]:
         norm = normalize_caller_id(caller_id)
+        email_norm = caller_id.strip().lower()
         with self._db.connection() as conn:
             if status is not None:
                 rows = conn.execute(
                     f"""
                     SELECT {_BOOKING_COLUMNS}
                     FROM scheduling_bookings
-                    WHERE (caller_id_norm = ? OR caller_id = ?) AND status = ?
+                    WHERE (caller_id_norm = ? OR caller_id = ? OR LOWER(attendee_email) = ?) AND status = ?
                     ORDER BY start_at ASC
                     """,
-                    (norm, caller_id, status),
+                    (norm, caller_id, email_norm, status),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     f"""
                     SELECT {_BOOKING_COLUMNS}
                     FROM scheduling_bookings
-                    WHERE caller_id_norm = ? OR caller_id = ?
+                    WHERE caller_id_norm = ? OR caller_id = ? OR LOWER(attendee_email) = ?
                     ORDER BY start_at ASC
                     """,
-                    (norm, caller_id),
+                    (norm, caller_id, email_norm),
                 ).fetchall()
             return [dict(r) for r in rows]
 
@@ -176,7 +178,7 @@ class SQLiteSchedulingRepository:
         event_id: str,
         caller_id: str | None,
         caller_name: str,
-        provider: str = "Dr. Anil Sharma",
+        provider: str | None = None,
         purpose: str,
         start_at: datetime,
         end_at: datetime,
@@ -184,6 +186,7 @@ class SQLiteSchedulingRepository:
     ) -> dict[str, Any]:
         if start_at.tzinfo is None or end_at.tzinfo is None:
             raise ValueError("start_at and end_at must be timezone-aware datetimes.")
+        provider = provider or get_default_provider()
         now_iso = datetime.now(UTC).isoformat()
         start_iso = start_at.isoformat()
         end_iso = end_at.isoformat()
@@ -281,7 +284,7 @@ class SQLiteSchedulingRepository:
                 raise ResourceConflictError("Cancelled bookings cannot be rescheduled.")
 
             cur_provider = (
-                current["provider"] if "provider" in current.keys() else "Dr. Anil Sharma"
+                current["provider"] if "provider" in current.keys() else get_default_provider()
             )
             overlap = conn.execute(
                 """

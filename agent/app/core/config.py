@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -20,6 +22,49 @@ def _resolve_agent_path(raw: str) -> Path:
     """Resolve relative paths against the agent project root."""
     p = Path(raw)
     return p if p.is_absolute() else AGENT_ROOT / p
+
+
+@lru_cache(maxsize=1)
+def get_kb_defaults() -> dict[str, object]:
+    """Read clinic name, timezone, and default provider from kb.json (or KB_PATH)."""
+    kb_env = os.getenv("KB_PATH", "").strip()
+    kb_path = (
+        _resolve_agent_path(kb_env)
+        if kb_env
+        else AGENT_ROOT / "app" / "infrastructure" / "knowledge" / "data" / "kb.json"
+    )
+    defaults: dict[str, object] = {
+        "business_name": "Smile Dental Clinic",
+        "timezone": "Asia/Kolkata",
+        "default_provider": "Dr. Anil Sharma",
+        "provider_names": ["Dr. Anil Sharma", "Priya Rao"],
+    }
+    try:
+        if kb_path.exists():
+            raw = json.loads(kb_path.read_text(encoding="utf-8"))
+            biz = raw.get("business") or {}
+            if isinstance(biz, dict):
+                if biz.get("name"):
+                    defaults["business_name"] = str(biz["name"])
+                if biz.get("timezone"):
+                    defaults["timezone"] = str(biz["timezone"])
+            providers = raw.get("providers") or []
+            if isinstance(providers, list):
+                names = [str(p["name"]) for p in providers if isinstance(p, dict) and p.get("name")]
+                if names:
+                    defaults["provider_names"] = names
+                    defaults["default_provider"] = names[0]
+    except Exception:
+        pass
+    return defaults
+
+
+def get_default_provider() -> str:
+    """Return the configured default provider (DEFAULT_PROVIDER env or kb.json providers[0])."""
+    env_provider = os.getenv("DEFAULT_PROVIDER", "").strip()
+    if env_provider:
+        return env_provider
+    return str(get_kb_defaults()["default_provider"])
 
 
 class AppSettings(BaseModel):
@@ -54,6 +99,9 @@ class VoiceProviderSettings(BaseModel):
     llm_model: str = "google/gemini-2.5-flash"
     tts_model: str = "cartesia/sonic-3"
     tts_voice: str = ""
+    stt_endpointing_ms: int = Field(default=2500, ge=200, le=10000)
+    min_endpointing_delay: float = Field(default=2.5, ge=0.2, le=10.0)
+    max_endpointing_delay: float = Field(default=6.0, ge=0.5, le=30.0)
 
 
 class GoogleCalendarSettings(BaseModel):
@@ -150,9 +198,12 @@ class Settings(BaseModel):
                 llm_model=os.getenv("LLM_MODEL", "google/gemini-2.5-flash"),
                 tts_model=os.getenv("TTS_MODEL", "cartesia/sonic-3"),
                 tts_voice=os.getenv("TTS_VOICE", ""),
+                stt_endpointing_ms=int(os.getenv("STT_ENDPOINTING_MS", "2500")),
+                min_endpointing_delay=float(os.getenv("MIN_ENDPOINTING_DELAY", "2.5")),
+                max_endpointing_delay=float(os.getenv("MAX_ENDPOINTING_DELAY", "6.0")),
             ),
             calendar=GoogleCalendarSettings(
-                timezone=os.getenv("TIMEZONE", "Asia/Kolkata"),
+                timezone=os.getenv("TIMEZONE", str(get_kb_defaults()["timezone"])),
                 calendar_id=os.getenv("CALENDAR_ID", "primary"),
                 credentials_file=_resolve_agent_path(
                     os.getenv("GOOGLE_CREDENTIALS_FILE", "credentials.json")

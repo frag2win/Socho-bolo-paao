@@ -7,6 +7,7 @@ import {
   deleteGoogleCalendarEvent,
   patchGoogleCalendarEvent,
 } from '@/lib/google-calendar';
+import { getClinicTimezone, getServiceDurationMinutes, loadKbConfig } from '@/lib/kb';
 import { getDbPath, withSqliteDb } from '@/lib/server-db';
 
 export const dynamic = 'force-dynamic';
@@ -17,7 +18,9 @@ interface SqliteBookingRow {
   provider?: string | null;
   purpose: string;
   start_at: string;
+  end_at?: string | null;
   status: string | null;
+  call_summary?: string | null;
 }
 
 function formatIsoTime(iso: string): string {
@@ -27,7 +30,7 @@ function formatIsoTime(iso: string): string {
     hour: 'numeric',
     minute: '2-digit',
     hour12: true,
-    timeZone: process.env.TIMEZONE || 'Asia/Kolkata',
+    timeZone: getClinicTimezone(),
   });
 }
 
@@ -105,7 +108,7 @@ function toIsoStartEnd(dateStr: string, timeStr: string, durationMinutes = 30) {
     }
   }
   const pad = (n: number) => String(n).padStart(2, '0');
-  const tz = process.env.TIMEZONE || 'Asia/Kolkata';
+  const tz = getClinicTimezone();
   const { offsetStr, offsetMinutes } = getTimeZoneOffset(tz, new Date(`${dateStr}T12:00:00Z`));
   const startIso = `${dateStr}T${pad(hours)}:${pad(minutes)}:00${offsetStr}`;
   const startMs = Date.parse(startIso);
@@ -122,11 +125,12 @@ export async function GET() {
   const bookings = await withSqliteDb(
     true,
     (db) => {
+      const defaultProvider = loadKbConfig().defaultProvider;
       let rows: SqliteBookingRow[] = [];
       try {
         rows = db
           .prepare(
-            `SELECT booking_id, caller_name, provider, purpose, start_at, status
+            `SELECT booking_id, caller_name, provider, purpose, start_at, end_at, status, call_summary
              FROM scheduling_bookings
              ORDER BY start_at ASC
              LIMIT 200`
@@ -135,7 +139,7 @@ export async function GET() {
       } catch {
         rows = db
           .prepare(
-            `SELECT booking_id, caller_name, purpose, start_at, status
+            `SELECT booking_id, caller_name, purpose, start_at, end_at, status
              FROM scheduling_bookings
              ORDER BY start_at ASC
              LIMIT 200`
@@ -144,14 +148,21 @@ export async function GET() {
       }
 
       return rows.map((row, idx): BookingItem => {
+        const startMs = Date.parse(row.start_at);
+        const endMs = row.end_at ? Date.parse(row.end_at) : NaN;
+        const durationMinutes =
+          !Number.isNaN(startMs) && !Number.isNaN(endMs) && endMs > startMs
+            ? Math.round((endMs - startMs) / 60000)
+            : getServiceDurationMinutes(row.purpose);
         return {
           id: row.booking_id || `APT-${idx + 1}`,
-          provider: row.provider || row.caller_name || 'Dr. Anil Sharma',
+          provider: row.provider || row.caller_name || defaultProvider,
           service: row.purpose || 'Appointment',
           date: row.start_at.slice(0, 10),
           time: formatIsoTime(row.start_at),
+          durationMinutes,
           status: normalizeStatus(row.status),
-          note: 'Arrive 10 mins early',
+          note: row.call_summary?.trim() || '',
         };
       });
     },
@@ -169,6 +180,8 @@ export async function POST(req: Request) {
     date?: string;
     time?: string;
     phone?: string;
+    note?: string;
+    durationMinutes?: number;
   };
   if (!body.date || !body.time) {
     return NextResponse.json({ error: 'date and time are required' }, { status: 400 });
@@ -180,8 +193,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Booking database is unavailable.' }, { status: 503 });
   }
 
+  const kb = loadKbConfig();
   const bookingId = `bkg-${randomUUID().slice(0, 12)}`;
-  const providerName = body.provider?.trim() || 'Dr. Anil Sharma';
+  const providerName = body.provider?.trim() || kb.defaultProvider;
   const callerName = body.patientName?.trim() || 'Walk-in Patient';
   const callerId = body.phone?.trim() || callerName;
   const cleanedCaller = callerId.trim().toLowerCase().replace(/[\s-]/g, '').replace(/^\++/, '');
@@ -189,8 +203,13 @@ export async function POST(req: Request) {
     /^\d+$/.test(cleanedCaller) && cleanedCaller.length >= 10
       ? cleanedCaller.slice(-10)
       : cleanedCaller;
-  const purpose = body.service?.trim() || 'Dental Checkup';
-  const { startIso, endIso } = toIsoStartEnd(body.date, body.time);
+  const purpose = body.service?.trim() || kb.defaultService;
+  const durationMinutes =
+    typeof body.durationMinutes === 'number' && body.durationMinutes > 0
+      ? body.durationMinutes
+      : getServiceDurationMinutes(purpose);
+  const note = body.note?.trim() || '';
+  const { startIso, endIso } = toIsoStartEnd(body.date, body.time, durationMinutes);
   const nowIso = new Date().toISOString();
 
   let conflict = false;
@@ -215,8 +234,8 @@ export async function POST(req: Request) {
           db.prepare(
             `INSERT INTO scheduling_bookings (
               booking_id, idempotency_key, request_id, event_id, caller_id, caller_id_norm,
-              caller_name, provider, purpose, start_at, end_at, attendee_email, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+              caller_name, provider, purpose, start_at, end_at, attendee_email, call_summary, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
           ).run(
             bookingId,
             bookingId,
@@ -230,6 +249,7 @@ export async function POST(req: Request) {
             startIso,
             endIso,
             null,
+            note || null,
             nowIso
           );
         } catch (err) {
@@ -323,8 +343,9 @@ export async function POST(req: Request) {
     service: purpose,
     date: body.date,
     time: formatIsoTime(startIso),
+    durationMinutes,
     status: 'Confirmed',
-    note: 'Arrive 10 mins early',
+    note,
   };
   return NextResponse.json({ booking: item, persisted: true }, { status: 201 });
 }
@@ -361,10 +382,10 @@ export async function PATCH(req: Request) {
       try {
         const existing = db
           .prepare(
-            `SELECT status, provider, event_id FROM scheduling_bookings WHERE booking_id = ?`
+            `SELECT status, provider, purpose, event_id FROM scheduling_bookings WHERE booking_id = ?`
           )
           .get(body.id as string) as
-          | { status?: string; provider?: string; event_id?: string | null }
+          | { status?: string; provider?: string; purpose?: string; event_id?: string | null }
           | undefined;
         if (!existing) {
           changes = 0;
@@ -378,9 +399,10 @@ export async function PATCH(req: Request) {
         }
         eventIdToSync = existing.event_id ?? null;
         if (body.date && body.time) {
-          const { startIso, endIso } = toIsoStartEnd(body.date, body.time);
+          const durationMinutes = getServiceDurationMinutes(existing.purpose);
+          const { startIso, endIso } = toIsoStartEnd(body.date, body.time, durationMinutes);
           syncIso = { startIso, endIso };
-          const curProvider = existing.provider || 'Dr. Anil Sharma';
+          const curProvider = existing.provider || loadKbConfig().defaultProvider;
           const overlap = db
             .prepare(
               `SELECT 1 FROM scheduling_bookings

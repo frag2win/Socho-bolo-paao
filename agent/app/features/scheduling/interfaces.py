@@ -74,7 +74,7 @@ class SchedulingRepository(Protocol):
         event_id: str,
         caller_id: str | None,
         caller_name: str,
-        provider: str = "Dr. Anil Sharma",
+        provider: str | None = None,
         purpose: str,
         start_at: datetime,
         end_at: datetime,

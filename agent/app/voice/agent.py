@@ -15,7 +15,7 @@ from app.contracts.common import ToolResult
 from app.contracts.context import RequestContext
 from app.contracts.handoff import HandoffPriority
 from app.contracts.scheduling import BookingStatus
-from app.core.config import GoogleCalendarSettings, McpSettings
+from app.core.config import GoogleCalendarSettings, McpSettings, get_default_provider
 from app.core.logging import get_logger
 from app.voice.orchestrator import VoiceOrchestrator
 
@@ -23,7 +23,7 @@ logger = get_logger("scheduler")
 
 INSTRUCTIONS = """You are Ava, a friendly voice receptionist who books appointments on one calendar.
 Today is {today}. The current time is {now}. All times are in the {tz} time zone.
-Business hours are Monday to Friday, {open_h} to {close_h}. Appointments default to 30 minutes.
+Business hours are Monday to Friday, {open_h} to {close_h}{sat_hours}. Appointments default to 30 minutes.
 
 Language & corrections:
 - You support both English and Hindi (and natural Hinglish). Match the caller's language; if they switch between English and Hindi, call set_language and continue smoothly in that language.
@@ -108,6 +108,13 @@ class Scheduler(Agent):
     ) -> None:
         cfg = calendar_settings or GoogleCalendarSettings()
         now = datetime.now(cfg.tz)
+        sat_hours = ""
+        if cfg.saturday_open_hour is not None and cfg.saturday_close_hour is not None:
+            sat_open = now.replace(hour=cfg.saturday_open_hour, minute=0).strftime("%I %p").lstrip("0")
+            sat_close = (
+                now.replace(hour=cfg.saturday_close_hour, minute=0).strftime("%I %p").lstrip("0")
+            )
+            sat_hours = f", and Saturday {sat_open} to {sat_close}"
         super().__init__(
             instructions=INSTRUCTIONS.format(
                 today=now.strftime("%A, %B %d, %Y"),
@@ -115,6 +122,7 @@ class Scheduler(Agent):
                 tz=cfg.tz.key,
                 open_h=now.replace(hour=cfg.open_hour, minute=0).strftime("%I %p").lstrip("0"),
                 close_h=now.replace(hour=cfg.close_hour, minute=0).strftime("%I %p").lstrip("0"),
+                sat_hours=sat_hours,
             ),
             tools=[EndCallTool(end_instructions="Say a brief, warm goodbye.")],
         )
@@ -169,7 +177,7 @@ class Scheduler(Agent):
             date: Day in YYYY-MM-DD format.
             time: Start time in 24-hour HH:MM format. Omit to list open times that day.
             duration_minutes: Appointment length in minutes.
-            provider: Optional provider name (e.g. 'Dr. Anil Sharma' or 'Priya Rao').
+            provider: Optional provider name configured in the clinic knowledge base.
         """
         req_ctx = self._new_context()
         self._orchestrator.update_booking_draft(
@@ -191,7 +199,7 @@ class Scheduler(Agent):
                 {
                     "type": "slots_offered",
                     "date": date,
-                    "provider": provider or "Dr. Anil Sharma",
+                    "provider": provider or get_default_provider(),
                     "slots": [
                         str(s.get("time") or s.get("label") or "") for s in result.data["slots"]
                     ],
@@ -225,7 +233,7 @@ class Scheduler(Agent):
             duration_minutes: Appointment length in minutes.
             email: Caller's email for a calendar invite, if they gave one.
             phone: Caller's phone number (stored as caller_id for future lookup/reschedule/cancel).
-            provider: Optional provider name (e.g. 'Dr. Anil Sharma' or 'Priya Rao').
+            provider: Optional provider name configured in the clinic knowledge base.
         """
         state = self._orchestrator.get_state(self._session_id)
         if phone and phone.strip():
