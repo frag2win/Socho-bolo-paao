@@ -6,6 +6,10 @@ A real-time bilingual (English & Hindi) voice agent that books, reschedules, and
 
 Built on [LiveKit Agents](https://docs.livekit.io/agents) for real-time audio and a modular monolith Python backend.
 
+## Demo Video
+
+- [Watch the Demo Video (`demo_video/final_submission.mp4`)](demo_video/final_submission.mp4)
+
 ## What it does
 
 - **Understands natural speech & English/Hindi switching:** Uses Deepgram Nova-3 (`multi`) STT and conversation state tracking (`ConversationState`) to switch smoothly between English and Hindi.

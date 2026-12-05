@@ -25,3 +25,6 @@ PLAN.md
 SUBMISSION.md
 SMARTBOTICS_BRIEF.md
 ans.md
+EDIT/
+demo_video/*
+!demo_video/final_submission.mp4
