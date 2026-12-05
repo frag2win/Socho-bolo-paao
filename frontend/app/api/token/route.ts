@@ -77,11 +77,18 @@ export async function POST(req: Request) {
       throw new Error('LIVEKIT_API_SECRET is not defined');
     }
 
-    // Parse room config from request body safely (handle empty body).
+    // Parse room config from request body safely (handle empty body),
+    // and ensure the scheduler agent is always dispatched.
     const body = await req.json().catch(() => ({}));
+    const defaultAgentName = process.env.AGENT_NAME || 'scheduler';
     const roomConfig = body?.room_config
       ? RoomConfiguration.fromJson(body.room_config, { ignoreUnknownFields: true })
-      : new RoomConfiguration();
+      : RoomConfiguration.fromJson({ agents: [{ agentName: defaultAgentName }] });
+    if (!roomConfig.agents || roomConfig.agents.length === 0) {
+      roomConfig.agents = RoomConfiguration.fromJson({
+        agents: [{ agentName: defaultAgentName }],
+      }).agents;
+    }
 
     // Generate participant token
     const participantName = 'user';
