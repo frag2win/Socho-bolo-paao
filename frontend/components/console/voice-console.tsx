@@ -361,10 +361,16 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
   useEffect(() => {
     void refreshStoredCalls();
     if (!isConnected) {
-      const timer = setTimeout(() => {
+      const t1 = setTimeout(() => {
         void refreshStoredCalls();
       }, 1200);
-      return () => clearTimeout(timer);
+      const t2 = setTimeout(() => {
+        void refreshStoredCalls();
+      }, 3500);
+      return () => {
+        clearTimeout(t1);
+        clearTimeout(t2);
+      };
     }
   }, [isConnected, refreshStoredCalls]);
 
@@ -1073,7 +1079,18 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
               {storedCalls.length > 0 && (
                 <div className="mb-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {storedCalls.slice(0, 4).map((call) => {
-                    const dateLabel = call.started_at ? call.started_at.slice(0, 10) : 'Recent';
+                    const parsedStart = call.started_at ? new Date(call.started_at) : null;
+                    const timePart =
+                      parsedStart && !Number.isNaN(parsedStart.getTime())
+                        ? parsedStart.toLocaleTimeString('en-US', {
+                            hour: 'numeric',
+                            minute: '2-digit',
+                            hour12: true,
+                          })
+                        : '';
+                    const dateLabel = call.started_at
+                      ? `${call.started_at.slice(0, 10)}${timePart ? ` · ${timePart}` : ''}`
+                      : 'Recent';
                     const mins = Math.floor((call.duration_seconds || 0) / 60);
                     const secs = (call.duration_seconds || 0) % 60;
                     const firstLine =
@@ -1272,7 +1289,18 @@ function ConsoleInner({ initialView = 'live-voice' }: { initialView?: ActiveView
               {storedCalls.length > 0 && (
                 <div className="mb-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {storedCalls.slice(0, 4).map((call) => {
-                    const dateLabel = call.started_at ? call.started_at.slice(0, 10) : 'Recent';
+                    const parsedStart = call.started_at ? new Date(call.started_at) : null;
+                    const timePart =
+                      parsedStart && !Number.isNaN(parsedStart.getTime())
+                        ? parsedStart.toLocaleTimeString('en-US', {
+                            hour: 'numeric',
+                            minute: '2-digit',
+                            hour12: true,
+                          })
+                        : '';
+                    const dateLabel = call.started_at
+                      ? `${call.started_at.slice(0, 10)}${timePart ? ` · ${timePart}` : ''}`
+                      : 'Recent';
                     const mins = Math.floor((call.duration_seconds || 0) / 60);
                     const secs = (call.duration_seconds || 0) % 60;
                     const firstLine =
